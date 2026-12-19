@@ -1,0 +1,3 @@
+Vendored from https://github.com/google-deepmind/mujoco_menagerie
+commit c78175e250ba36b0c131b8886bdce64eb77bb22a (2026-12-13), path bitcraze_crazyflie_2/, MIT license.
+Unmodified except cf2.png (README image) omitted. Do not edit these files; add cameras etc. via MjSpec in code.

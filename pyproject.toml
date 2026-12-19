@@ -1,0 +1,23 @@
+[project]
+name = "kva-inventory-drone"
+version = "0.1.0"
+description = "Autonomous inventory drone (Crazyflie 2) in procedurally generated MuJoCo warehouses"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "gymnasium==1.4.0",
+    "mujoco==4.2.0",
+    "numpy==2.5.5",
+    "opencv-python-headless==5.1.0.95",
+    "pillow==13.0.0",
+    "python-barcode==0.16.1",
+    "scipy==1.18.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,0 +1,3 @@
+Vendored from https://github.com/coolbeevip/mujoco-skills
+commit eac29336a4ba775ddcbd67f03f3163cdfb83828d (2026-09-07), path skills/mujoco, MIT license.
+Installed by copying (not `npx skills add`); scripts reviewed: no network, no auto-install calls.
