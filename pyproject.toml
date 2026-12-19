@@ -11,6 +11,7 @@ dependencies = [
     "pillow==13.0.0",
     "python-barcode==0.16.1",
     "scipy==1.18.1",
+    "zxing-cpp==3.2.2",
 ]
 
 [dependency-groups]

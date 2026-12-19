@@ -44,7 +44,7 @@ macOS arm64 and Linux x86_64/aarch64.
 
 Pinned versions: Python 3.12, mujoco 4.2.0, numpy 2.5.5, scipy 1.18.1,
 opencv-python-headless 5.1.0.95, pillow 13.0.0, python-barcode 0.16.1, gymnasium 1.4.0,
-pytest 9.2.0.
+zxing-cpp 3.2.2, pytest 9.2.0.
 
 ## 3. Repository layout you should see
 
@@ -53,7 +53,10 @@ pytest 9.2.0.
 assets/menagerie/bitcraze_crazyflie_2/       Crazyflie 2 MJCF + meshes (vendored, read-only)
 sim/crazyflie.py, sim/viewer.py              simulator helpers
 scripts/smoke_test.py                        installation check
-tests/test_smoke.py                          headless tests
+envgen/warehouse.py, envgen/labels.py        seeded warehouse generator + barcode labels
+evaluation/label_views.py                    ground-truth label views + decoding (evaluation only)
+scripts/generate_warehouse.py                generate + render a warehouse
+tests/                                       headless tests
 .claude/skills/mujoco/                       MuJoCo skill for Claude Code (vendored)
 README.md, CLAUDE.md, SETUP.md
 ```
@@ -65,14 +68,19 @@ README.md, CLAUDE.md, SETUP.md
 Run these in order. All must pass.
 
 ```bash
-uv run python -c "import mujoco, cv2, scipy, PIL, barcode, gymnasium, platform; print(mujoco.__version__, platform.machine())"
+uv run python -c "import mujoco, cv2, scipy, PIL, barcode, zxingcpp, gymnasium, platform; print(mujoco.__version__, platform.machine())"
 # expect: 4.2.0 arm64   (Linux: 4.2.0 x86_64 or aarch64)
 
 uv run python scripts/smoke_test.py --headless
 # expect 5 lines starting with [PASS]; images in outputs/smoke/cf2_rgb.png and track.png
 
 uv run pytest
-# expect: 3 passed
+# expect: 14 passed
+
+uv run python scripts/generate_warehouse.py --seed 0 --headless
+# expect: "seed 0: 3 racks, 2 aisles, 107 boxes, 142 labels, 510 geoms", 5 PNGs and labels/ in
+# outputs/warehouse/seed_0/, and "label check: 21/21 decoded by cf2_rgb at 1280x960, 0.3 m"
+# (the same seed must give these exact numbers on every machine)
 
 uv run python scripts/smoke_test.py             # needs a display; opens the MuJoCo viewer
 # expect a 6th line "[PASS] viewer opens"; close the window to exit

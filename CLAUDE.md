@@ -11,7 +11,7 @@ simple solution over architecture.
   `uv run pytest`) so it works over SSH and on Linux without a display.
 - `uv` only: `uv add <pkg>` / `uv run ...`. Never `pip install`. Keep dependencies minimal; versions
   are pinned exactly in `pyproject.toml` and locked in `uv.lock`. Python is pinned to 3.12.
-- Prefer existing implementations (Menagerie models, MuJoCo/Gymnasium APIs, OpenCV barcode
+- Prefer existing implementations (Menagerie models, MuJoCo/Gymnasium APIs, zxing-cpp barcode
   decoding, python-barcode) over writing our own.
 - Read third-party scripts before running them.
 
@@ -36,6 +36,36 @@ simple solution over architecture.
 - Generated files go to `outputs/` (git-ignored). The MuJoCo skill defaults to `~/Documents/mujoco`;
   in this repo, keep scenes and scripts inside the repo instead.
 
+## Warehouse generator (`envgen/warehouse.py`)
+
+- `generate(seed, WarehouseConfig)` -> `Warehouse(spec, semantic_map, label_images)`; `save()` writes
+  scene.xml, labels/*.png, semantic_map.json, layout.json, training_contract.json. Same seed + config
+  gives a byte-identical scene. `save()` rebuilds the spec from the seed: exporting (`to_xml`) a spec
+  that was already compiled and queried can fail in MuJoCo 4.2 with garbage texture names.
+- Layout: racks run along world +x; rack `r` is centred at y = r × (rack_depth + aisle_width); aisle `a`
+  lies between racks `a` and `a+1`. The drone starts hovering 1 m up at the entrance of aisle 0
+  (x = -1), facing +x down the aisle (keyframe `hover`).
+- Racks, boards and boxes are **static** (no joints), so the drone's free joint is the only DoF
+  and the keyframe stays 7-dim. Make boxes dynamic only if a task needs it.
+- Box ids `box_r{rack}_b{bay}_l{level}_{n}`; each box records which aisle(s) its ±y faces look onto.
+- **Labels** (`envgen/labels.py`): every box has a unique 8-digit SKU, printed as a Code128 barcode
+  (python-barcode, 3 px/module, 384×192 texture) with "SKU …" text. One label per aisle-facing face:
+  a visual-only plane geom `label_{box}_{py|ny}`, random position on the face, tilt ±20°, 10% upside
+  down. Label randomness uses its own stream `default_rng([seed, 1])`, so the box layout doesn't
+  change when label settings do. Records (id, box, sku, face, aisle, center, normal, size, tilt) are in
+  `semantic_map["labels"]`.
+- **Decoding**: use zxing-cpp (`zxingcpp.read_barcodes`); OpenCV's barcode detector misses Code128.
+  Onboard-camera reading envelope (label viewed head-on): 1280×960 reads 100% at 0.3 m, 97% at
+  0.45 m, 58% at 0.6 m; 640×480 needs ~0.2 m (58% at 0.3 m).
+- python-barcode 0.16.1 bug: a Code128 payload starting with "99" loses those two digits, so
+  `make_sku` never generates one and `render_label` rejects it.
+- `semantic_map.json` is ground truth. `public_layout()` / layout.json (aisles, racks, bounds, start)
+  is what planning may use.
+- Generated scenes go under `outputs/` (git-ignored); regenerate from the seed instead of committing them.
+- Checked with the MuJoCo skill (`mujoco_scene_check.py --key hover`, `mujoco_render_views.py`) and
+  `tests/test_warehouse.py` (determinism, boxes on boards without overlap, clear aisles,
+  reproducible reset, portable XML, labels on faces, textures decode, onboard camera reads labels).
+
 ## Module boundaries (planned, keep them decoupled)
 
 | Module | Role | May import `mujoco`? | Sees ground truth? |
@@ -45,11 +75,11 @@ simple solution over architecture.
 | `envs/` | Gymnasium env (`reset(seed=...)`, `step`) wrapping sim + envgen, for RL viewpoint optimisation | yes | only to compute reward/metrics |
 | `perception/` | image → detected/decoded barcodes | **no** | **no** |
 | `planning/` / `policy/` | where to fly and look | **no** | **no** |
-| `eval/` | compare decoded results with the semantic map | no | yes |
+| `evaluation/` | compare decoded results with the semantic map; `label_views.py` renders ground-truth head-on label views | only for GT views | yes |
 
 **Ground-truth isolation**: barcode values, label positions and the semantic map must never reach
 `perception/` or `planning/`. They get camera images, the drone's own state and (later) a map of
-the aisles that has no box or label contents. Only `envgen` writes the ground truth; only `eval`
+the aisles that has no box or label contents. Only `envgen` writes the ground truth; only `evaluation`
 and env reward code read it.
 
 ## Commands
@@ -57,6 +87,7 @@ and env reward code read it.
 ```bash
 uv sync
 uv run python scripts/smoke_test.py [--headless]
+uv run python scripts/generate_warehouse.py --seed N [--headless]
 uv run pytest
 MUJOCO_GL=egl uv run pytest        # Linux without a display
 ```

@@ -14,6 +14,7 @@ SCENE_XML = CF2_DIR / "scene.xml"
 
 DRONE_BODY = "cf2"
 CAMERA = "cf2_rgb"           # onboard camera, looking forward along body +x
+CAMERA_POS = (0.05, 0.0, 0.01)  # in the drone body frame
 HOVER_KEY = "hover"
 OFFSCREEN = (1280, 960)       # max offscreen render size
 
@@ -34,7 +35,7 @@ def load_spec(scene_xml: Path = SCENE_XML, camera_fovy: float = 60.0) -> mujoco.
     spec = mujoco.MjSpec.from_file(str(scene_xml))
     spec.visual.global_.offwidth, spec.visual.global_.offheight = OFFSCREEN
     body = spec.body(DRONE_BODY)
-    body.add_camera(name=CAMERA, pos=[0.05, 0.0, 0.01], quat=_mat_to_quat(_CAM_R), fovy=camera_fovy)
+    body.add_camera(name=CAMERA, pos=list(CAMERA_POS), quat=_mat_to_quat(_CAM_R), fovy=camera_fovy)
     return spec
 
 
