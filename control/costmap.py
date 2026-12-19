@@ -68,6 +68,8 @@ class Costmap:
         return self._interp(self.static_dist, np.asarray(points, float))
 
     def cost(self, points: np.ndarray, r_ins: float) -> np.ndarray:
+        # Interpolate DISTANCE, then map to cost: interpolating a cost field would shave the lethal
+        # boundary (values just under 1.0 between a lethal and a free voxel).
         points = np.asarray(points, float)
         c = cost_from_distance(self.distance(points), r_ins, self.cfg.k_infl, self.cfg.r_infl)
         return np.where(self.inside(points), c, LETHAL)

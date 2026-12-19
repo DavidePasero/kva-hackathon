@@ -45,9 +45,12 @@ class ControllerConfig:
     # MPPI (Nav2-style sampling MPC)
     mppi_k: int = 1000
     mppi_t: int = 40
-    mppi_dt: float = 0.05
+    mppi_dt: float = 0.05            # rollout step
+    plan_every: int = 10             # physics steps between MPPI solves (500 Hz / 10 = 50 Hz)
+    noise_knot: int = 4              # noise every 4 rollout steps, interpolated: sustained pushes explore around obstacles
+    cost_stride: int = 2             # evaluate the scene on every 2nd rollout step (10 cm at 1 m/s)
     mppi_sigma: tuple = (0.8, 0.8, 0.4)
-    mppi_lambda: float = 1.0
+    mppi_lambda: float = 0.15        # relative to the cost spread (median - min) of each batch
     sg_window: int = 9
     sg_order: int = 3
     w_path: float = 1.0      # weak path following ...
@@ -59,3 +62,4 @@ class ControllerConfig:
     hold_radius: float = 0.3
     hold_kp: float = 4.0
     hold_kd: float = 3.0
+    target_band_margin: float = 0.15   # keep targets this far inside the altitude band (sampling can't settle on a hard edge)

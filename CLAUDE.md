@@ -94,6 +94,7 @@ and env reward code read it.
 uv sync
 uv run python scripts/smoke_test.py [--headless]
 uv run python scripts/generate_warehouse.py --seed N [--headless]
+uv run python scripts/fly_to_aisle.py --seed N --aisle A [--end far] [--headless]   # MPPI flight controller demo
 uv run pytest
 MUJOCO_GL=egl uv run pytest        # Linux without a display
 ```

@@ -12,6 +12,10 @@ def quat_to_mat(q: np.ndarray) -> np.ndarray:
                      [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
 
 
+def _cross(a, b):
+    return np.array([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]])
+
+
 def _wrap(a: float) -> float:
     return (a + np.pi) % (2 * np.pi) - np.pi
 
@@ -44,13 +48,13 @@ class AttitudeController:
         thrust = float(np.clip(f @ R[:, 2], 0.0, c.thrust_max))
         b3 = f / np.linalg.norm(f)
         b1c = np.array([np.cos(self.yaw_cmd), np.sin(self.yaw_cmd), 0.0])
-        b2 = np.cross(b3, b1c); b2 /= np.linalg.norm(b2)
-        Rd = np.column_stack([np.cross(b2, b3), b2, b3])
+        b2 = _cross(b3, b1c); b2 /= np.linalg.norm(b2)
+        Rd = np.column_stack([_cross(b2, b3), b2, b3])
 
         E = 0.5 * (Rd.T @ R - R.T @ Rd)
         e_R = np.array([E[2, 1], E[0, 2], E[1, 0]])
         w = imu.gyro
-        moment = -self.k_att * e_R - self.k_rate * w + np.cross(w, self.J * w)
+        moment = -self.k_att * e_R - self.k_rate * w + _cross(w, self.J * w)
         # actuator gear is -moment_gear*torque_scale per unit ctrl about each body axis (Menagerie sign)
         u = -moment / (c.moment_gear * c.torque_scale)
         return np.concatenate([[thrust], np.clip(u, -1.0, 1.0)])

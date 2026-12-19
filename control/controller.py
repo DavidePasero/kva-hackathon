@@ -9,6 +9,7 @@ from control.config import ControllerConfig
 from control.costmap import LETHAL, Costmap
 from control.estimator import PositionKF
 from control.mppi import Mppi, MppiResult, clip_xy_octagon
+from control.planner import AislePlanner, Reference
 from control.types import ImuReading, LidarScan, Status
 
 
@@ -31,6 +32,10 @@ class FlightController:
         self.att = AttitudeController(cfg)
         self.costmap = Costmap(layout, cfg)
         self.mppi = Mppi(cfg, np.random.default_rng(seed))
+        self.planner = AislePlanner(layout, cfg)
+        self.reference: Reference | None = None
+        self._request = None
+        self.yaw_goal = None
         self.mode = Status.IDLE
         self.status = Status.IDLE
         self.target = None
@@ -39,25 +44,71 @@ class FlightController:
         self.last_solve_time = 0.0
         self.last_result: MppiResult | None = None
         self._n = 0
-        self._plan_every = max(1, round(cfg.mppi_dt / cfg.dt))
+        self._plan_every = cfg.plan_every
 
     @property
     def r_ins(self) -> float:
         return self.cfg.radius + 2.0 * self.kf.sigma_pos
 
     def set_target(self, pos: np.ndarray, yaw: float) -> None:
-        self.target = np.asarray(pos, float).copy()
-        self.yaw_des = float(yaw)
-        self.mode = Status.TRACKING
+        """Fly to `pos` facing `yaw` (search policy; any rate). Routed around racks, moved out of lethal space."""
+        self._request = ("target", np.asarray(pos, float).copy(), float(yaw))
+        if self.kf.initialized:
+            self._apply_request()
+
+    def go_to_aisle(self, aisle_id: int, end: str = "near") -> None:
+        """Fly to the near/far entrance of an aisle, facing down it."""
+        self._request = ("aisle", int(aisle_id), end)
+        if self.kf.initialized:
+            self._apply_request()
+
+    def _clamp_target(self, q: np.ndarray) -> np.ndarray:
+        cm = self.costmap
+        q = q.copy()
+        m = self.cfg.target_band_margin
+        q[2] = np.clip(q[2], cm.band[0] + m, cm.band[1] - m)
+        hi = cm.origin[:2] + np.array(cm.shape[:2]) * self.cfg.voxel
+        q[:2] = np.clip(q[:2], cm.origin[:2], hi)
+        if cm.cost(q, self.r_ins) >= 0.5:
+            q = cm.nearest_free(q, self.r_ins)
+        return q
+
+    def _apply_request(self) -> None:
+        kind, a, b = self._request
+        self._request = None
+        p = self.kf.p
+        if kind == "aisle":
+            self.target, self.yaw_goal = self.planner.aisle_goal(a, b, p)
+            self.mode = Status.TRANSIT
+        else:
+            self.target, self.yaw_goal = self._clamp_target(a), b
+            self.mode = Status.TRACKING
+        self.reference = Reference(self.planner.plan(p, self.target), self.cfg.cruise_speed)
+        self.mppi.reset()
 
     # -- planning --------------------------------------------------------------------------------
     def _scene(self, points: np.ndarray, times: np.ndarray):
         c = self.costmap.cost(points, self.r_ins)
-        return c.sum(axis=1), (c >= LETHAL).any(axis=1)
+        # Charge only for cost above the target's own: a target inside soft inflation (e.g. a label 0.35 m
+        # from a rack face) must stay reachable, while going deeper toward the obstacle still costs.
+        c_goal = float(self.costmap.cost(self.target, self.r_ins)) if self.target is not None else 0.0
+        c_goal = min(c_goal, 0.5)
+        return np.maximum(c - c_goal, 0.0).sum(axis=1), (c >= LETHAL).any(axis=1)
 
     def _reference(self) -> np.ndarray:
         c = self.cfg
+        if self.reference is not None:
+            return self.reference.window(self.kf.p, c.mppi_t, c.mppi_dt)[0]
         return straight_reference(self.kf.p, self.target, c.mppi_t, c.mppi_dt, c.cruise_speed)
+
+    def _update_yaw(self, ref: np.ndarray) -> None:
+        """TRANSIT: face the direction of travel until the hold radius, then the goal yaw."""
+        if self.mode != Status.TRANSIT or np.linalg.norm(self.target - self.kf.p) < self.cfg.hold_radius:
+            self.yaw_des = self.yaw_goal
+            return
+        d = ref[min(10, len(ref) - 1), :2] - self.kf.p[:2]
+        if np.linalg.norm(d) > 0.1:
+            self.yaw_des = float(np.arctan2(d[1], d[0]))
 
     def _brake(self, v: np.ndarray) -> np.ndarray:
         a = clip_xy_octagon(-2.0 * v, self.cfg.a_xy_max)
@@ -66,7 +117,7 @@ class FlightController:
 
     def _arrived(self, imu: ImuReading) -> bool:
         c = self.cfg
-        yaw_err = abs((_yaw(imu.quat) - self.yaw_des + np.pi) % (2 * np.pi) - np.pi)
+        yaw_err = abs((_yaw(imu.quat) - self.yaw_goal + np.pi) % (2 * np.pi) - np.pi)
         return (np.linalg.norm(self.kf.p - self.target) < c.arrive_pos
                 and np.linalg.norm(self.kf.v) < c.arrive_vel and yaw_err < np.radians(c.arrive_yaw_deg))
 
@@ -88,11 +139,13 @@ class FlightController:
 
     def _plan(self, t: float, imu: ImuReading) -> None:
         x0 = np.concatenate([self.kf.p, self.kf.v])
-        res = self.mppi.solve(x0, self._reference(), t, self._scene, self.cfg.v_xy_max)
+        ref = self._reference()
+        self._update_yaw(ref)
+        res = self.mppi.solve(x0, ref, t, self._scene, self.cfg.v_xy_max)
         self.last_result, self.last_solve_time = res, res.solve_time_s
         if self._hold_clear(t):                                # precise, deterministic last metres
             self.a_des = self._hold_accel()
-            if self.mode == Status.TRACKING and self._arrived(imu):
+            if self.mode in (Status.TRACKING, Status.TRANSIT) and self._arrived(imu):
                 self.mode = Status.ARRIVED
             self.status = self.mode
             return
@@ -101,7 +154,7 @@ class FlightController:
             self.status = Status.BRAKING
             return
         self.a_des = res.a
-        if self.mode == Status.TRACKING and self._arrived(imu):
+        if self.mode in (Status.TRACKING, Status.TRANSIT) and self._arrived(imu):
             self.mode = Status.ARRIVED
         self.status = self.mode
 
@@ -113,8 +166,11 @@ class FlightController:
             self.kf.update(fix)
         if not self.kf.initialized:
             return np.array([c.mass * c.g, 0.0, 0.0, 0.0])
+        if self._request is not None:
+            self._apply_request()
         if self.target is None:                               # IDLE: hold where we first are
-            self.target, self.yaw_des = self.kf.p, _yaw(imu.quat)
+            self.target = self.kf.p
+            self.yaw_goal = self.yaw_des = _yaw(imu.quat)
         if self._n % self._plan_every == 0:
             self._plan(t, imu)
         self._n += 1
