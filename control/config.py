@@ -64,9 +64,21 @@ class ControllerConfig:
     hold_kd: float = 3.0
     # NN prediction layer
     eps: float = 0.05                  # hard modes = smallest top set with probability >= 1 - eps
-    v_max_npc: tuple = (("human", 2.0), ("forklift", 3.0))   # worst-case speeds (placeholders)
+    v_max_npc: tuple = (("human", 2.0), ("forklift", 3.0), ("unknown", 2.0))   # worst-case speeds (placeholders)
+    # lidar tracking (deterministic motion estimate, independent of the NN)
+    track_gate: float = 0.5
+    track_window: float = 0.5
+    track_min_speed: float = 0.4
+    track_timeout: float = 0.5
+    track_min_size: float = 0.5
     worst_horizon: float = 0.5
     stale_s: float = 1.0
     growth: tuple = (0.1, 0.2)         # prediction-error margin 0.1 m + 0.2 m/s * t
     w_soft: float = 1.0                # soft-mode cost relative to the costmap critic
+    # last-line safety brake (raw lidar, 500 Hz)
+    a_brake: float = 2.5
+    brake_cone_deg: float = 30.0
+    brake_margin: float = 0.15
+    brake_latency: float = 0.2         # s from braking command to real deceleration (tilt-back)
+    costmap_enabled: bool = True       # tests only: switch the costmap off to exercise the brake alone
     target_band_margin: float = 0.15   # keep targets this far inside the altitude band (sampling can't settle on a hard edge)

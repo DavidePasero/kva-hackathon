@@ -33,10 +33,18 @@ class PredictionLayer:
         self.cfg = cfg
         self.v_max = dict(cfg.v_max_npc)
         self.preds: dict[str, NpcPrediction] = {}
+        self.tracked: list[NpcPrediction] = []
 
     def update(self, preds: list[NpcPrediction]) -> None:
         for p in preds:
             self.preds[p.npc_id] = p                         # latest per NPC; ids are never forgotten
+
+    def set_tracked(self, preds: list[NpcPrediction]) -> None:
+        """Constant-velocity predictions from the lidar tracker; replaced wholesale (lost tracks vanish)."""
+        self.tracked = list(preds)
+
+    def _all(self):
+        return list(self.preds.values()) + self.tracked
 
     # -- geometry ------------------------------------------------------------------------------------
     @staticmethod
@@ -92,7 +100,7 @@ class PredictionLayer:
         """points (K, S, 3), times (S,) absolute → (cost (K,), rejected (K,))."""
         K = points.shape[0]
         cost, rejected = np.zeros(K), np.zeros(K, bool)
-        for pred in self.preds.values():
+        for pred in self._all():
             for lo, hi, active, kind, prob in self._layers(pred, times, t_now, r_ins):
                 if kind == "soft":
                     gap = np.maximum(np.maximum(lo[None] - points, points - hi[None]), 0.0)
@@ -106,7 +114,7 @@ class PredictionLayer:
     def hard_boxes(self, times: np.ndarray, t_now: float, r_ins: float) -> list[list[Box]]:
         """Per step: the worst-case zones and hard-mode boxes active then (worst-case listed first)."""
         out = [[] for _ in times]
-        for pred in self.preds.values():
+        for pred in self._all():
             for lo, hi, active, kind, _ in self._layers(pred, np.asarray(times, float), t_now, r_ins):
                 if kind != "soft":
                     for j in np.nonzero(active)[0]:

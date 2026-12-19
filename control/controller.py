@@ -11,6 +11,8 @@ from control.estimator import PositionKF
 from control.mppi import Mppi, MppiResult, clip_xy_octagon
 from control.planner import AislePlanner, Reference
 from control.predictions import PredictionLayer
+from control.safety import SafetyBrake
+from control.tracking import LidarTracker
 from control.types import ImuReading, LidarScan, NpcPrediction, Status
 
 
@@ -35,6 +37,9 @@ class FlightController:
         self.mppi = Mppi(cfg, np.random.default_rng(seed))
         self.planner = AislePlanner(layout, cfg)
         self.predictions = PredictionLayer(cfg)
+        self.brake = SafetyBrake(cfg)
+        self.tracker = LidarTracker(cfg)
+        self.braking = False
         self._t = 0.0
         self.reference: Reference | None = None
         self._request = None
@@ -95,6 +100,8 @@ class FlightController:
 
     # -- planning --------------------------------------------------------------------------------
     def _scene(self, points: np.ndarray, times: np.ndarray):
+        if not self.cfg.costmap_enabled:                      # tests only
+            return self.predictions.evaluate(points, times, self._t, self.r_ins)
         c = self.costmap.cost(points, self.r_ins)
         # Charge only for cost above the target's own: a target inside soft inflation (e.g. a label 0.35 m
         # from a rack face) must stay reachable, while going deeper toward the obstacle still costs.
@@ -177,7 +184,9 @@ class FlightController:
         if not self.kf.initialized:
             return np.array([c.mass * c.g, 0.0, 0.0, 0.0])
         if scan is not None:
-            self.costmap.update_lidar(scan, self.kf.p, imu.quat, t)
+            hits = self.costmap.update_lidar(scan, self.kf.p, imu.quat, t)
+            self.tracker.update(hits, t)
+            self.predictions.set_tracked(self.tracker.predictions(t))
         if self._request is not None:
             self._apply_request()
         if self.target is None:                               # IDLE: hold where we first are
@@ -186,4 +195,7 @@ class FlightController:
         if self._n % self._plan_every == 0:
             self._plan(t, imu)
         self._n += 1
-        return self.att(self.a_des, self.yaw_des, imu, c.dt)
+        a_cmd, self.braking = self.brake.filter(self.a_des, self.kf.v, imu.quat, scan)
+        if self.braking:
+            self.status = Status.BRAKING
+        return self.att(a_cmd, self.yaw_des, imu, c.dt)

@@ -82,8 +82,10 @@ class Costmap:
     def lidar_occupied(self, t: float) -> np.ndarray:
         return self.lidar_time >= t - self.cfg.decay_s
 
-    def update_lidar(self, scan: LidarScan, p: np.ndarray, quat: np.ndarray, t: float) -> None:
-        """Mark every hit (people and boxes alike), clear the voxels each ray passes, expire old marks."""
+    def update_lidar(self, scan: LidarScan, p: np.ndarray, quat: np.ndarray, t: float) -> np.ndarray:
+        """Mark every hit (people and boxes alike), clear the voxels each ray passes, expire old marks.
+
+        Returns the obstacle hit points (world frame) that were marked, for the lidar tracker."""
         c = self.cfg
         dirs = scan.directions_body @ quat_to_mat(quat).T
         ranges = np.where(scan.ranges < 0, self.max_range, scan.ranges)
@@ -108,6 +110,7 @@ class Costmap:
         if not np.array_equal(occ, self._lidar_occ):
             self._lidar_occ = occ
             self._rebuild(p)
+        return pts
 
     def _rebuild(self, p: np.ndarray) -> None:
         """Lidar distance field inside a window around the drone, combined with the static layer."""
