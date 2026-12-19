@@ -24,7 +24,9 @@ simple solution over architecture.
   warehouse bodies, compile.
 - **Frames**: MuJoCo world is z-up, metres. Crazyflie body frame is x forward, y left, z up.
 - **Crazyflie control** (Menagerie actuators): `body_thrust` total thrust in N (0–0.35; hover
-  0.26487 = 0.027 kg × g), `x_moment`/`y_moment`/`z_moment` in [-1, 1] scaled by 1e-5 N·m. There
+  0.26487 = 0.027 kg × g), `x_moment`/`y_moment`/`z_moment` in [-1, 1] scaled by 1e-5 N·m ×
+  `torque_scale` (default 100 ⇒ ±1e-3 N·m, set in `sim/crazyflie.py` via MjSpec; Menagerie's original
+  tilts ~100× slower than a real Crazyflie: full roll torque for 1 s gave only 12°). There
   are no individual motors. Open-loop hover thrust stays level for a short time only; a
   controller is needed for real flight.
 - **Onboard camera**: `cf2_rgb`, added in `sim/crazyflie.py`, 5 cm ahead of the body centre,
@@ -97,6 +99,7 @@ simple solution over architecture.
 | `envs/` | Gymnasium env (`reset(seed=...)`, `step`) wrapping sim + envgen, for RL viewpoint optimisation | yes | only to compute reward/metrics |
 | `perception/` | image → detected/decoded barcodes | **no** | **no** |
 | `planning/` / `policy/` | where to fly and look | **no** | **no** |
+| `control/` | flight control: KF estimator, attitude loop, Nav2-style costmap, MPPI, safety brake, aisle planner (design: `docs/superpowers/specs/2026-12-19-flight-controller-design.md`) | **no** | **no** |
 | `evaluation/` | compare decoded results with the semantic map; `label_views.py` renders ground-truth head-on label views | only for GT views | yes |
 | `worldmodel/` | NPC trajectory + intention prediction (PyTorch GRU, K=5 modes x 5 s); `risk.py` turns predictions into time-indexed boxes with risk probabilities for the MPPI | **no** | **no** at inference (training labels come from the NumPy traffic policy) |
 
@@ -111,6 +114,7 @@ and env reward code read it.
 uv sync
 uv run python scripts/smoke_test.py [--headless]
 uv run python scripts/generate_warehouse.py --seed N [--headless]
+uv run python scripts/fly_to_aisle.py --seed N --aisle A [--end far] [--headless]   # MPPI flight controller demo
 uv run pytest
 MUJOCO_GL=egl uv run pytest        # Linux without a display
 ```

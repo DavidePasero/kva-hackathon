@@ -17,6 +17,9 @@ CAMERA = "cf2_rgb"           # onboard camera, looking forward along body +x
 CAMERA_POS = (0.05, 0.0, 0.01)  # in the drone body frame
 HOVER_KEY = "hover"
 OFFSCREEN = (1280, 960)       # max offscreen render size
+MOMENT_GEAR = 1e-5            # Menagerie's per-unit body moment, N*m (gear of x/y/z_moment)
+TORQUE_SCALE = 100.0          # Menagerie's moments tilt the drone ~100x slower than a real Crazyflie
+MOMENT_ACTUATORS = ("x_moment", "y_moment", "z_moment")
 
 # Camera frame looks along its -z with +y up. Columns: camera x/y/z expressed in body (FLU) axes.
 _CAM_R = np.array([[0, 0, -1],
@@ -30,18 +33,25 @@ def _mat_to_quat(R: np.ndarray) -> np.ndarray:
     return q
 
 
-def load_spec(scene_xml: Path = SCENE_XML, camera_fovy: float = 60.0) -> mujoco.MjSpec:
-    """Return an editable spec of the Crazyflie scene with the onboard camera added."""
+def load_spec(scene_xml: Path = SCENE_XML, camera_fovy: float = 60.0,
+              torque_scale: float = TORQUE_SCALE) -> mujoco.MjSpec:
+    """Return an editable spec of the Crazyflie scene with the onboard camera added.
+
+    `torque_scale` multiplies the gear of the three body-moment actuators (1.0 = Menagerie original).
+    """
     spec = mujoco.MjSpec.from_file(str(scene_xml))
+    for name in MOMENT_ACTUATORS:
+        act = spec.actuator(name)
+        act.gear = [g * torque_scale for g in act.gear]
     spec.visual.global_.offwidth, spec.visual.global_.offheight = OFFSCREEN
     body = spec.body(DRONE_BODY)
     body.add_camera(name=CAMERA, pos=list(CAMERA_POS), quat=_mat_to_quat(_CAM_R), fovy=camera_fovy)
     return spec
 
 
-def build(scene_xml: Path = SCENE_XML, start_height: float = 0.5):
+def build(scene_xml: Path = SCENE_XML, start_height: float = 0.5, torque_scale: float = TORQUE_SCALE):
     """Compile the scene; start at the hover keyframe, `start_height` metres up."""
-    model = load_spec(scene_xml).compile()
+    model = load_spec(scene_xml, torque_scale=torque_scale).compile()
     data = mujoco.MjData(model)
     mujoco.mj_resetDataKeyframe(model, data, model.key(HOVER_KEY).id)
     data.qpos[2] = start_height
