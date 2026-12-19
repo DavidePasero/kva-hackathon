@@ -98,6 +98,7 @@ simple solution over architecture.
 | `perception/` | image → detected/decoded barcodes | **no** | **no** |
 | `planning/` / `policy/` | where to fly and look | **no** | **no** |
 | `evaluation/` | compare decoded results with the semantic map; `label_views.py` renders ground-truth head-on label views | only for GT views | yes |
+| `worldmodel/` | NPC trajectory + intention prediction (PyTorch GRU, K=5 modes x 5 s); `risk.py` turns predictions into time-indexed boxes with risk probabilities for the MPPI | **no** | **no** at inference (training labels come from the NumPy traffic policy) |
 
 **Ground-truth isolation**: barcode values, label positions and the semantic map must never reach
 `perception/` or `planning/`. They get camera images, the drone's own state and (later) a map of
@@ -113,3 +114,21 @@ uv run python scripts/generate_warehouse.py --seed N [--headless]
 uv run pytest
 MUJOCO_GL=egl uv run pytest        # Linux without a display
 ```
+
+## World model (`worldmodel/`)
+
+- Input: `sim.world_data` features (observable only) - live: `WarehouseSession.model_input()` /
+  `live_history`, shape (B, N, 20, 25) + agent mask. Agents are predicted independently with shared
+  weights (any N; padding never leaks). Output (world frame, m, s, rad): trajectories (B,N,5,50,6)
+  `[x, y, vx, vy, yaw, lift]`, probabilities (B,N,5), next-intention probabilities (B,N,9,
+  `sim.npc.INTENTIONS`), Laplace x/y scales (B,N,5,50,2).
+- Train: `uv run python scripts/train_world_model.py` (generates `outputs/world_model/data/`, split
+  by layout before windowing, then `model.pt` + `metrics.json`; ~10 min on Apple Silicon MPS).
+  Loss: mixture Laplace NLL + best-mode regression + intention cross-entropy.
+  Bundled weights: `worldmodel/weights/model.pt` (+ `metrics.json`), loaded by `WorldModel.load()`;
+  after retraining, copy `outputs/world_model/model.pt` there.
+- MPPI: `risk_boxes(pred, batch)` -> per NPC/mode/step oriented boxes (size + margin + 1.5 sigma,
+  forks included) with mode probabilities; `occupancy_probability(boxes, points, t)` -> P(occupied)
+  for rollout points; `risk_level` -> danger (>= 0.3) / low (>= 0.05). `sim.prediction_bridge` gives
+  the `NpcPrediction` dicts of the controller design.
+- PyTorch 2.16.0 (CPU / MPS, no CUDA). `worldmodel` must not import `mujoco`.

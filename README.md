@@ -44,6 +44,7 @@ uv run python scripts/generate_warehouse.py --realistic --seed 0   # industrial 
 uv run python scripts/generate_warehouse.py --realistic --seed 0 --geometry-only  # no graphics context
 uv run python scripts/generate_warehouse.py --dynamic --seed 0 --geometry-only    # moving traffic + tracking data
 uv run pytest                                   # headless tests
+uv run python scripts/train_world_model.py      # NPC world model: data, training, test metrics
 ```
 
 The smoke test writes the camera images to `outputs/smoke/`. The warehouse script writes
@@ -126,6 +127,8 @@ sim/traffic.py                           MuJoCo adapter and traffic data export
 sim/npc.py                               shared 50 Hz goal policies and yielding
 sim/world_data.py                        offline training windows and live feature construction
 scripts/generate_traffic_dataset.py       deterministic train/val/test data generation
+worldmodel/                              NPC trajectory/intention predictor (PyTorch) + MPPI risk boxes
+scripts/train_world_model.py             generate data, train, evaluate vs baselines -> outputs/world_model/
 evaluation/label_views.py                ground-truth label views + zxing-cpp decoding (evaluation only)
 scripts/smoke_test.py                    installation check
 scripts/generate_warehouse.py            generate + save + render (+ viewer) a warehouse
@@ -137,7 +140,7 @@ outputs/                                 generated images/logs (git-ignored)
 ## Dependencies
 
 Pinned in `pyproject.toml`, locked in `uv.lock`: MuJoCo 4.2.0, NumPy, SciPy, OpenCV (headless),
-Pillow, python-barcode, zxing-cpp (barcode decoding), Gymnasium; pytest for development. Add new ones with `uv add <pkg>`, never
+Pillow, python-barcode, zxing-cpp (barcode decoding), Gymnasium, PyTorch 2.16 (world model, CPU/MPS); pytest for development. Add new ones with `uv add <pkg>`, never
 `pip install`.
 
 ## Third-party content
