@@ -100,6 +100,8 @@ simple solution over architecture.
 | `perception/` | image → detected/decoded barcodes | **no** | **no** |
 | `planning/` / `policy/` | where to fly and look | **no** | **no** |
 | `control/` | flight control: KF estimator, attitude loop, Nav2-style costmap, MPPI, safety brake, aisle planner (design: `docs/superpowers/specs/2026-12-19-flight-controller-design.md`) | **no** | **no** |
+| `mission/` | LLM scan plan (public layout JSON + task) → viewpoints, LLM judge per scan, retries, aisle sweep fallback, return home; drives `control/` | **no** | **no** |
+| `llm/` | GreenPT client (OpenAI-compatible, stdlib HTTP); key `GREEN_PT_API_KEY` in `.env` | **no** | **no** |
 | `evaluation/` | compare decoded results with the semantic map; `label_views.py` renders ground-truth head-on label views | only for GT views | yes |
 | `worldmodel/` | NPC trajectory + intention prediction (PyTorch GRU, K=5 modes x 5 s); `risk.py` turns predictions into time-indexed boxes with risk probabilities for the MPPI | **no** | **no** at inference (training labels come from the NumPy traffic policy) |
 
@@ -115,6 +117,7 @@ uv sync
 uv run python scripts/smoke_test.py [--headless]
 uv run python scripts/generate_warehouse.py --seed N [--headless]
 uv run python scripts/fly_to_aisle.py --seed N --aisle A [--end far] [--headless]   # MPPI flight controller demo
+uv run python scripts/run_mission.py --task "go find all the sink products ..." [--no-traffic] [--episode E]   # LLM mission + video
 uv run python scripts/costmap_viz.py --seed N --aisle A --episode E [--no-predictions]   # costmap video, live NPCs
 uv run pytest
 MUJOCO_GL=egl uv run pytest        # Linux without a display
@@ -141,3 +144,17 @@ MUJOCO_GL=egl uv run pytest        # Linux without a display
   sends world-model `NpcPrediction`s (stamped with sim time) to `ctl.update_predictions`. Only
   `TrafficPolicy.observe()` reaches the model; traffic gets a 2 s warm-up so predictions exist at t=0.
 - PyTorch 2.16.0 (CPU / MPS, no CUDA). `worldmodel` must not import `mujoco`.
+
+## LLM inventory mission (`mission/`, `llm/`, `perception/`)
+
+- GreenPT (`https://api.eu.greenpt.ai/v1`, OpenAI-compatible), model `GREEN_PT_MODEL` or
+  `qwen3-235b-a22b-instruct-2507` (~1.3 s/call, reliable JSON). Never commit `.env`.
+- Planner: the LLM gets `layout_for_llm(public_layout)` (planogram: departments, product blocks, SKU
+  prefixes, rack faces, shelf label heights; no SKUs) + the task and returns shelf points; `snap()` turns
+  each into a viewpoint 0.35 m from the nearest aisle-facing rack face at a shelf label height, facing the
+  rack (measured: 0.35 m standoff, 0.4 m x steps, 1280x960 decodes every label; 0.45 m gives read errors).
+- Judge: every scan (decoded SKUs with positions on the rack-face plane, read errors) goes to the LLM;
+  read errors => retry from `retry_offset` (closer/sideways/up-down); SKU prefix = product family.
+  No match after all LLM points => `sweep()` the aisle top to bottom; judge says complete => home.
+- Controller `z_min` is 0.15 so bottom-shelf scan targets (0.30 m) are not clamped.
+- Tests: `tests/test_mission.py` (fake LLM + fake controller, offline).

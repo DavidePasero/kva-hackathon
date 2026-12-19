@@ -11,7 +11,7 @@ class ControllerConfig:
     a_xy_max: float = 2.5
     a_z_range: tuple = (-2.5, 2.0)
     tilt_max_deg: float = 20.0
-    z_min: float = 0.3
+    z_min: float = 0.15              # floor margin; low enough to scan bottom-shelf labels (target >= 0.30 m)
     z_top_clearance: float = 0.1
     radius: float = 0.07
     # mission
