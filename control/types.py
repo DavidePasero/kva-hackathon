@@ -1,5 +1,6 @@
 """Plain data types shared by sim/ (producer) and control/ (consumer). No mujoco here."""
 from dataclasses import dataclass
+from enum import Enum
 
 import numpy as np
 
@@ -34,3 +35,12 @@ class Box:
         p = np.asarray(p)
         gap = np.maximum(np.maximum(self.lo - p, p - self.hi), 0.0)
         return np.linalg.norm(gap, axis=-1)
+
+
+class Status(str, Enum):
+    IDLE = "IDLE"
+    TRANSIT = "TRANSIT"
+    TRACKING = "TRACKING"
+    ARRIVED = "ARRIVED"
+    ESCAPING = "ESCAPING"
+    BRAKING = "BRAKING"

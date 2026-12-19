@@ -80,6 +80,7 @@ simple solution over architecture.
 | `envs/` | Gymnasium env (`reset(seed=...)`, `step`) wrapping sim + envgen, for RL viewpoint optimisation | yes | only to compute reward/metrics |
 | `perception/` | image → detected/decoded barcodes | **no** | **no** |
 | `planning/` / `policy/` | where to fly and look | **no** | **no** |
+| `control/` | flight control: KF estimator, attitude loop, Nav2-style costmap, MPPI, safety brake, aisle planner (design: `docs/superpowers/specs/2026-12-19-flight-controller-design.md`) | **no** | **no** |
 | `evaluation/` | compare decoded results with the semantic map; `label_views.py` renders ground-truth head-on label views | only for GT views | yes |
 
 **Ground-truth isolation**: barcode values, label positions and the semantic map must never reach

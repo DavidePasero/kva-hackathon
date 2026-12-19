@@ -55,3 +55,7 @@ class ControllerConfig:
     w_cost: float = 50.0
     w_effort: float = 0.1
     w_smooth: float = 0.5
+    # terminal hold: PD for the last metres when the straight line to the target is clear
+    hold_radius: float = 0.3
+    hold_kp: float = 4.0
+    hold_kd: float = 3.0
