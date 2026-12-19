@@ -71,10 +71,13 @@ class ControllerConfig:
     track_min_speed: float = 0.4
     track_timeout: float = 0.5
     track_min_size: float = 0.5
+    track_min_evidence: int = 3        # hits landing in recently observed-free space before a track may count as moving
+    track_evidence_ratio: float = 0.3  # ... and at least this fraction of the track's hits
     worst_horizon: float = 0.5
     stale_s: float = 1.0
     growth: tuple = (0.1, 0.2)         # prediction-error margin 0.1 m + 0.2 m/s * t
     w_soft: float = 1.0                # soft-mode cost relative to the costmap critic
+    w_inside: float = 200.0            # cost per metre of depth, per step, inside a zone that already contains the drone
     # last-line safety brake (raw lidar, 500 Hz)
     a_brake: float = 2.5
     brake_cone_deg: float = 30.0

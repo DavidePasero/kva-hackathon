@@ -49,6 +49,7 @@ class Costmap:
         self.static_dist = _distance_field(occ, cfg.voxel)
         # lidar obstacle layer: timestamp of the last hit per voxel (-inf = clear)
         self.lidar_time = np.full(self.shape, -np.inf)
+        self.clear_time = np.full(self.shape, -np.inf)    # last time a ray passed through (observed free)
         self._lidar_occ = np.zeros(self.shape, bool)
         self.dist = self.static_dist.copy()              # min over layers, what lookups use
         self.max_range = 4.0
@@ -85,7 +86,9 @@ class Costmap:
     def update_lidar(self, scan: LidarScan, p: np.ndarray, quat: np.ndarray, t: float) -> np.ndarray:
         """Mark every hit (people and boxes alike), clear the voxels each ray passes, expire old marks.
 
-        Returns the obstacle hit points (world frame) that were marked, for the lidar tracker."""
+        Returns (hit points (world frame) that were marked, moved-into flags): a hit is "moved into" when
+        its voxel was observed free (a ray passed through it) within the last second — evidence that the
+        obstacle moved there, which a static surface never gives (rays stop at it)."""
         c = self.cfg
         dirs = scan.directions_body @ quat_to_mat(quat).T
         ranges = np.where(scan.ranges < 0, self.max_range, scan.ranges)
@@ -99,18 +102,23 @@ class Costmap:
         if clear:
             idx = self._voxel_of(np.concatenate(clear))
             self.lidar_time[idx[:, 0], idx[:, 1], idx[:, 2]] = -np.inf
+            self.clear_time[idx[:, 0], idx[:, 1], idx[:, 2]] = t
         pts = p + dirs[hit] * ranges[hit, None]
         keep = (pts[:, 2] >= 0.05) & (pts[:, 2] <= self.z_max)
         pts = pts[keep]
+        moved = np.zeros(0, bool)
         if len(pts):
             pts = pts[self._interp(self.static_dist, pts) > c.voxel]   # rack faces are already in the static layer
-            idx = self._voxel_of(pts)
-            self.lidar_time[idx[:, 0], idx[:, 1], idx[:, 2]] = t
+            raw = np.floor((pts - self.origin) / c.voxel).astype(np.int64)
+            ok = np.all((raw >= 0) & (raw < np.array(self.shape)), axis=-1)
+            pts, raw = pts[ok], raw[ok]
+            moved = self.clear_time[raw[:, 0], raw[:, 1], raw[:, 2]] >= t - 1.0
+            self.lidar_time[raw[:, 0], raw[:, 1], raw[:, 2]] = t
         occ = self.lidar_occupied(t)
         if not np.array_equal(occ, self._lidar_occ):
             self._lidar_occ = occ
             self._rebuild(p)
-        return pts
+        return pts, moved
 
     def _rebuild(self, p: np.ndarray) -> None:
         """Lidar distance field inside a window around the drone, combined with the static layer."""

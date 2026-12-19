@@ -96,8 +96,13 @@ class PredictionLayer:
                 yield lo, hi, np.ones(n, bool), kind, float(p[m])
 
     # -- scene interface -----------------------------------------------------------------------------
-    def evaluate(self, points: np.ndarray, times: np.ndarray, t_now: float, r_ins: float):
-        """points (K, S, 3), times (S,) absolute → (cost (K,), rejected (K,))."""
+    def evaluate(self, points: np.ndarray, times: np.ndarray, t_now: float, r_ins: float, p0=None):
+        """points (K, S, 3), times (S,) absolute → (cost (K,), rejected (K,)).
+
+        A hard zone that already contains the drone (`p0`) cannot be avoided by rejection — every sample
+        starts inside it — so it becomes a strong cost on how deep each sample stays inside: MPPI then
+        picks the fastest way out instead of freezing (which, with an NPC walking at the drone, is the
+        worst possible action)."""
         K = points.shape[0]
         cost, rejected = np.zeros(K), np.zeros(K, bool)
         for pred in self._all():
@@ -106,17 +111,35 @@ class PredictionLayer:
                     gap = np.maximum(np.maximum(lo[None] - points, points - hi[None]), 0.0)
                     d = np.linalg.norm(gap, axis=-1)
                     cost += self.cfg.w_soft * prob * (0.99 * np.exp(-self.cfg.k_infl * d) * active).sum(axis=1)
+                    continue
+                inside = np.all((points >= lo[None]) & (points <= hi[None]), axis=-1) & active[None]
+                j0 = int(np.argmax(active)) if active.any() else 0
+                if p0 is not None and active.any() and np.all((p0 >= lo[j0]) & (p0 <= hi[j0])):
+                    depth = np.minimum(points - lo[None], hi[None] - points)[..., :2].min(axis=-1)
+                    cost += self.cfg.w_inside * (np.maximum(depth, 0.0) * inside).sum(axis=1)
                 else:
-                    inside = np.all((points >= lo[None]) & (points <= hi[None]), axis=-1) & active[None]
                     rejected |= inside.any(axis=1)
         return cost, rejected
 
-    def hard_boxes(self, times: np.ndarray, t_now: float, r_ins: float) -> list[list[Box]]:
+    def hard_boxes_by_npc(self, times: np.ndarray, t_now: float, r_ins: float,
+                          include_worst: bool = True) -> list[list[list[Box]]]:
+        """Per NPC (NN and tracked), per step: hard-mode boxes (and the worst-case zone) active then."""
+        out = []
+        for pred in self._all():
+            steps = [[] for _ in times]
+            for lo, hi, active, kind, _ in self._layers(pred, np.asarray(times, float), t_now, r_ins):
+                if kind == "hard" or (kind == "worst" and include_worst):
+                    for j in np.nonzero(active)[0]:
+                        steps[j].append(Box(lo[j], hi[j]))
+            out.append(steps)
+        return out
+
+    def hard_boxes(self, times: np.ndarray, t_now: float, r_ins: float, include_worst: bool = True) -> list[list[Box]]:
         """Per step: the worst-case zones and hard-mode boxes active then (worst-case listed first)."""
         out = [[] for _ in times]
         for pred in self._all():
             for lo, hi, active, kind, _ in self._layers(pred, np.asarray(times, float), t_now, r_ins):
-                if kind != "soft":
+                if kind == "hard" or (kind == "worst" and include_worst):
                     for j in np.nonzero(active)[0]:
                         out[j].append(Box(lo[j], hi[j]))
         return out

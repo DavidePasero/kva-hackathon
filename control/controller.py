@@ -43,6 +43,8 @@ class FlightController:
         self._t = 0.0
         self.reference: Reference | None = None
         self._request = None
+        self._goal_request = None
+        self.escape_aisle = None
         self.yaw_goal = None
         self.mode = Status.IDLE
         self.status = Status.IDLE
@@ -87,6 +89,7 @@ class FlightController:
 
     def _apply_request(self) -> None:
         kind, a, b = self._request
+        self._goal_request = self._request
         self._request = None
         p = self.kf.p
         if kind == "aisle":
@@ -95,20 +98,104 @@ class FlightController:
         else:
             self.target, self.yaw_goal = self._clamp_target(a), b
             self.mode = Status.TRACKING
-        self.reference = Reference(self.planner.plan(p, self.target), self.cfg.cruise_speed)
+        path = self.planner.plan(p, self.target, aisle_cost=self._occupied_aisles())
+        self.reference = Reference(path, self.cfg.cruise_speed)
         self.mppi.reset()
+
+    # -- moving obstacles in aisles: escape and NPC-aware routing ------------------------------------
+    def _horizon_times(self) -> np.ndarray:
+        return self._t + np.linspace(0.0, self.cfg.mppi_t * self.cfg.mppi_dt, 9)
+
+    def _aisle_rect(self, a: int) -> tuple[float, float, float, float]:
+        ai = self.planner.aisles[a]
+        return self.planner.x0, self.planner.x1, ai["center_y"] - ai["width"] / 2, ai["center_y"] + ai["width"] / 2
+
+    @staticmethod
+    def _overlaps(box, rect) -> bool:
+        x0, x1, y0, y1 = rect
+        return box.lo[0] < x1 and box.hi[0] > x0 and box.lo[1] < y1 and box.hi[1] > y0
+
+    def _occupied_aisles(self) -> dict[int, float]:
+        """Aisles any hard prediction box enters over the horizon get a high traversal cost."""
+        if not self.predictions._all():
+            return {}
+        boxes = [b for step in self.predictions.hard_boxes(self._horizon_times(), self._t, self.r_ins, include_worst=False)
+                 for b in step]
+        return {a: 10.0 for a in range(len(self.planner.aisles))
+                if any(self._overlaps(b, self._aisle_rect(a)) for b in boxes)}
+
+    def _aisle_threat(self, a: int) -> float | None:
+        """x of a moving obstacle predicted inside aisle `a` and closing on the drone, else None."""
+        p = self.kf.p
+        rect = self._aisle_rect(a)
+        for steps in self.predictions.hard_boxes_by_npc(self._horizon_times(), self._t, self.r_ins, include_worst=False):
+            boxes = [b for step in steps for b in step]
+            if not any(self._overlaps(b, rect) for b in boxes):
+                continue
+            first = [b for b in steps[0]] or boxes
+            last = [b for b in steps[-1]] or boxes
+            cx0 = np.mean([(b.lo[0] + b.hi[0]) / 2 for b in first])
+            cx1 = np.mean([(b.lo[0] + b.hi[0]) / 2 for b in last])
+            near = any(b.distance(p) < 1.0 for b in boxes)
+            if abs(cx1 - p[0]) < abs(cx0 - p[0]) - 0.05 or near:
+                return float(cx0)
+        return None
+
+    def _start_escape(self, a: int, threat_x: float) -> None:
+        """Back out of aisle `a` on the side away from the threat, then step aside in the end corridor."""
+        p = self.kf.p
+        west = threat_x > p[0]
+        node = self.planner.nodes[2 * a if west else 2 * a + 1].copy()
+        out = -1.0 if west else 1.0
+        boxes = [b for step in self.predictions.hard_boxes(self._horizon_times(), self._t, self.r_ins) for b in step]
+        # Step out into the end corridor and sideways off the aisle's centre line (where an NPC leaving
+        # the aisle walks), clear of the rack ends; prefer the side farthest from every predicted box.
+        cands = [node + [0.8 * out, 1.1, 0], node + [0.8 * out, -1.1, 0], node + [0.8 * out, 0, 0]]
+        free = [q for q in cands if self.costmap.cost(q, self.r_ins) < 0.5] or [node]
+        spot = max(free, key=lambda q: min((b.distance(q) for b in boxes), default=np.inf))
+        self.escape_aisle = a
+        self.target = spot
+        self.yaw_goal = self.yaw_des if self.yaw_des is not None else 0.0
+        self.reference = Reference(np.array([p, node, spot]), 0.9 * self.cfg.v_xy_escape)
+        self.mode = Status.ESCAPING
+        self.mppi.reset()
+
+    def _escape_over(self) -> bool:
+        """The escaped aisle is clear over the horizon and no MOVING NPC is predicted within 1.5 m of the
+        drone (a standing one is kept at a distance by the costmap/lidar and MPPI as usual)."""
+        rect, p = self._aisle_rect(self.escape_aisle), self.kf.p
+        for steps in self.predictions.hard_boxes_by_npc(self._horizon_times(), self._t, self.r_ins, include_worst=False):
+            boxes = [b for step in steps for b in step]
+            if any(self._overlaps(b, rect) for b in boxes):
+                return False
+            ctr = [(b.lo[:2] + b.hi[:2]) / 2 for step in steps for b in step]
+            moving = len(ctr) > 1 and max(np.linalg.norm(c - ctr[0]) for c in ctr) > 0.3
+            if moving and any(b.distance(p) < 1.5 for b in boxes):
+                return False
+        return True
 
     # -- planning --------------------------------------------------------------------------------
     def _scene(self, points: np.ndarray, times: np.ndarray):
         if not self.cfg.costmap_enabled:                      # tests only
-            return self.predictions.evaluate(points, times, self._t, self.r_ins)
+            return self.predictions.evaluate(points, times, self._t, self.r_ins, p0=self.kf.p)
         c = self.costmap.cost(points, self.r_ins)
         # Charge only for cost above the target's own: a target inside soft inflation (e.g. a label 0.35 m
         # from a rack face) must stay reachable, while going deeper toward the obstacle still costs.
         c_goal = float(self.costmap.cost(self.target, self.r_ins)) if self.target is not None else 0.0
         c_goal = min(c_goal, 0.5)
-        cost, rejected = np.maximum(c - c_goal, 0.0).sum(axis=1), (c >= LETHAL).any(axis=1)
-        p_cost, p_rej = self.predictions.evaluate(points, times, self._t, self.r_ins)
+        lethal = c >= LETHAL
+        if float(self.costmap.cost(self.kf.p, self.r_ins)) >= LETHAL:
+            # Already inside lethal space (overshoot, noise, an inscribed radius that grew): rejecting
+            # every sample would freeze the drone there. Penalise lethal points instead, so MPPI picks
+            # the shortest way out.
+            # Samples may not get closer to an obstacle than the drone is now (so it can only back out;
+            # boxed in on all sides => every sample rejected => BRAKING).
+            cost = np.maximum(c - c_goal, 0.0).sum(axis=1) + 100.0 * lethal.sum(axis=1)
+            d0 = float(self.costmap.distance(self.kf.p))
+            rejected = (self.costmap.distance(points) < d0 - 0.005).any(axis=1)
+        else:
+            cost, rejected = np.maximum(c - c_goal, 0.0).sum(axis=1), lethal.any(axis=1)
+        p_cost, p_rej = self.predictions.evaluate(points, times, self._t, self.r_ins, p0=self.kf.p)
         return cost + p_cost, rejected | p_rej
 
     def _reference(self) -> np.ndarray:
@@ -154,10 +241,20 @@ class FlightController:
         return a
 
     def _plan(self, t: float, imu: ImuReading) -> None:
+        a = self.planner.aisle_of(self.kf.p)
+        if self.mode == Status.ESCAPING:
+            if self._escape_over() and self._goal_request is not None:
+                self._request = self._goal_request             # resume the interrupted goal
+                self._apply_request()
+        elif a is not None and self.predictions._all():
+            threat_x = self._aisle_threat(a)
+            if threat_x is not None:
+                self._start_escape(a, threat_x)
         x0 = np.concatenate([self.kf.p, self.kf.v])
         ref = self._reference()
         self._update_yaw(ref)
-        res = self.mppi.solve(x0, ref, t, self._scene, self.cfg.v_xy_max)
+        v_cap = self.cfg.v_xy_escape if self.mode == Status.ESCAPING else self.cfg.v_xy_max
+        res = self.mppi.solve(x0, ref, t, self._scene, v_cap)
         self.last_result, self.last_solve_time = res, res.solve_time_s
         if self._hold_clear(t):                                # precise, deterministic last metres
             self.a_des = self._hold_accel()
@@ -184,8 +281,8 @@ class FlightController:
         if not self.kf.initialized:
             return np.array([c.mass * c.g, 0.0, 0.0, 0.0])
         if scan is not None:
-            hits = self.costmap.update_lidar(scan, self.kf.p, imu.quat, t)
-            self.tracker.update(hits, t)
+            hits, moved = self.costmap.update_lidar(scan, self.kf.p, imu.quat, t)
+            self.tracker.update(hits, t, moved)
             self.predictions.set_tracked(self.tracker.predictions(t))
         if self._request is not None:
             self._apply_request()
