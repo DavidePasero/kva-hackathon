@@ -28,37 +28,14 @@ import mujoco
 import numpy as np
 from PIL import Image
 
+from envgen.catalogue import department
+from envgen.geometry import WarehouseConfig, geometry
 from envgen.labels import LABEL_PX, SYMBOLOGY, make_sku, render_label
+from envgen.industrial import add_industrial_shell
+from envgen.traffic import add_traffic
 from sim.crazyflie import CF2_DIR, DRONE_BODY, HOVER_KEY, load_spec
 
 BOX = mujoco.mjtGeom.mjGEOM_BOX
-
-
-@dataclass(frozen=True)
-class WarehouseConfig:
-    n_rows: int = 3                 # racks; aisles = n_rows - 1
-    n_bays: int = 5                 # bays per rack along x
-    n_levels: int = 4               # shelf boards per bay
-    bay_width: float = 1.0
-    rack_depth: float = 0.5
-    level_height: float = 0.45      # board-to-board spacing
-    base_height: float = 0.10       # top of the lowest board
-    aisle_width: float = 1.6
-    upright: float = 0.04           # upright post cross-section
-    board_thickness: float = 0.02
-    end_clearance: float = 2.0      # free floor beyond the rack ends
-    fill_prob: float = 0.85         # chance each box slot is filled
-    box_width: tuple = (0.15, 0.40)
-    box_depth: tuple = (0.20, 0.45)
-    box_height: tuple = (0.10, 0.33)
-    box_gap: tuple = (0.03, 0.10)
-    box_yaw_deg: float = 4.0
-    start_height: float = 1.0
-    label_width_max: float = 0.15   # metres; label is 2:1 (width:height)
-    label_face_frac: float = 0.85   # label may use at most this fraction of the face
-    label_margin: float = 0.01      # min distance from label to face edge
-    label_tilt_deg: float = 20.0    # in-plane rotation range (+-)
-    label_flip_prob: float = 0.1    # chance a label is upside down
 
 
 @dataclass
@@ -66,6 +43,7 @@ class Warehouse:
     spec: mujoco.MjSpec
     semantic_map: dict = field(repr=False)
     label_images: dict = field(default_factory=dict, repr=False)   # texture name -> HxWx3 uint8
+    sign_images: dict = field(default_factory=dict, repr=False)    # public navigation placards
 
 
 # ---------------------------------------------------------------------------------------------
@@ -103,9 +81,19 @@ def _geom(body, name, size, pos, rgba=None, material=None, quat=None, visual_onl
 # ---------------------------------------------------------------------------------------------
 def _add_labels(spec, rack, lrng, cfg, box, rack_y, used_skus, labels, images):
     """Put one label (same SKU) on each aisle-facing side of `box`. Mutates labels/images."""
-    sku = make_sku(lrng)
-    while sku in used_skus:
-        sku = make_sku(lrng)
+    # Dynamic profile reserves two digits for a public product family. Middle
+    # racks face two aisles. Assign each package to one of its visible aisles.
+    prefix = ""
+    if cfg.dynamic:
+        faces = box["faces_aisles"]
+        aisle = faces[(box["bay"] + box["level"]) % len(faces)]["aisle"]
+        products = department(aisle)["products"]
+        prefix = tuple(products)[int(lrng.integers(len(products)))]
+        box.update(product=products[prefix], department_aisle=aisle)
+    while True:
+        sku = prefix + make_sku(lrng)[len(prefix):]
+        if sku not in used_skus:
+            break
     used_skus.add(sku)
     box["sku"] = sku
     tex = f"tex_{box['id']}"
@@ -159,10 +147,11 @@ def generate(seed: int, cfg: WarehouseConfig = WarehouseConfig()) -> Warehouse:
     lrng = np.random.default_rng([seed, 1])      # labels: separate stream, box layout unaffected
     spec = load_spec()
     c = cfg
-    length = c.n_bays * c.bay_width
-    row_pitch = c.rack_depth + c.aisle_width
-    row_y = [r * row_pitch for r in range(c.n_rows)]
-    rack_top = c.base_height + (c.n_levels - 1) * c.level_height + 0.35
+    racks, aisles, bounds, start = geometry(c)
+    length = racks[0]["x_range"][1]
+    row_y = [r["center_y"] for r in racks]
+    rack_top = racks[0]["height"]
+    x_min, x_max = bounds["x"]
 
     # --- look: neutral concrete floor, dim headlight, materials --------------------------------
     spec.add_texture(name="concrete", type=mujoco.mjtTexture.mjTEXTURE_2D,
@@ -178,20 +167,14 @@ def generate(seed: int, cfg: WarehouseConfig = WarehouseConfig()) -> Warehouse:
     spec.visual.headlight.diffuse = [0.35, 0.35, 0.35]
     spec.visual.headlight.ambient = [0.25, 0.25, 0.25]
 
-    racks, boxes, aisles, labels = [], [], [], []
+    boxes, labels = [], []
     images, used_skus = {}, set()
     world = spec.worldbody
 
     # --- racks ----------------------------------------------------------------------------------
     for r, y in enumerate(row_y):
         rack = world.add_body(name=f"rack{r}", pos=[0, y, 0])
-        faces = []
-        if r > 0:
-            faces.append({"side": "-y", "aisle": r - 1})
-        if r < c.n_rows - 1:
-            faces.append({"side": "+y", "aisle": r})
-        racks.append({"id": f"rack{r}", "center_y": y, "x_range": [0.0, length], "depth": c.rack_depth,
-                      "height": rack_top, "faces_aisles": faces})
+        faces = racks[r]["faces_aisles"]
 
         hx, hd = c.upright / 2, c.rack_depth / 2
         for i in range(c.n_bays + 1):                                   # posts, front and back
@@ -235,6 +218,10 @@ def generate(seed: int, cfg: WarehouseConfig = WarehouseConfig()) -> Warehouse:
                         center = [cx, y + dy, top + h / 2 + 0.001]
                         _geom(rack, name, (w / 2, d / 2, h / 2), (cx, dy, center[2]),
                               rgba=rgba, quat=_yaw_quat(yaw))
+                        if c.showcase:
+                            _geom(rack, name+"_packing_tape", (.021, d/2, .0006),
+                                  (cx, dy, center[2]+h/2+.0002), rgba=(.76+tint,.61+tint,.425,1),
+                                  quat=_yaw_quat(yaw), visual_only=True)
                         boxes.append({"id": name, "rack": r, "bay": b, "level": k,
                                       "center": [round(v, 5) for v in center],
                                       "size": [round(w, 5), round(d, 5), round(h, 5)],
@@ -246,32 +233,44 @@ def generate(seed: int, cfg: WarehouseConfig = WarehouseConfig()) -> Warehouse:
                     cursor += aabb_w + rng.uniform(*c.box_gap)
 
     # --- aisles, floor lines, lights --------------------------------------------------------------
-    x_min, x_max = -c.end_clearance, length + c.end_clearance
-    for a in range(c.n_rows - 1):
-        yc = row_y[a] + row_pitch / 2
-        aisles.append({"id": a, "center_y": yc, "width": c.aisle_width, "x_range": [x_min, x_max],
-                       "between_racks": [a, a + 1]})
+    for aisle in aisles:
+        a, yc = aisle["id"], aisle["center_y"]
         for side, s in (("a", -1), ("b", 1)):
             _geom(world, f"floorline_aisle{a}{side}", (length / 2, 0.025, 0.001),
                   (length / 2, yc + s * (c.aisle_width / 2 - 0.1), 0.001),
                   material="floorline", visual_only=True)
-        for x in np.linspace(0.5, length - 0.5, 3):
+        count = max(3, math.ceil(length/3.5)+1) if c.showcase else 3
+        for x in np.linspace(0.5, length - 0.5, count):
             world.add_light(name=f"aisle{a}_light{int(x * 10)}", pos=[x, yc, rack_top + 1.0],
                             dir=[0, 0, -1], type=mujoco.mjtLightType.mjLIGHT_SPOT, cutoff=70,
                             diffuse=[0.35, 0.35, 0.33], castshadow=False)
 
     # --- drone start: hovering at the entrance of aisle 0, facing down the aisle (+x) ------------
-    start = [-1.0, aisles[0]["center_y"] if aisles else row_y[0] + row_pitch / 2, c.start_height]
     _geom(world, "home_pad", (0.15, 0.15, 0.001), (start[0], start[1], 0.001),
           rgba=[0.2, 0.7, 0.3, 1], visual_only=True)
     spec.key(HOVER_KEY).qpos = [*start, 1, 0, 0, 0]
 
+    industrial_features, sign_images = {}, {}
+    if c.realistic:
+        industrial_features, sign_images = add_industrial_shell(spec, c, bounds, racks, aisles, start, rack_top)
+    if c.dynamic:
+        industrial_features["traffic"] = add_traffic(spec, c, industrial_features["navigation"], start, seed)
+
     # --- inspection cameras and viewer framing ---------------------------------------------------
     cx, cy = length / 2, row_y[-1] / 2
     over_pos = [x_min + 0.5, cy - (row_y[-1] / 2 + 3.2), rack_top + 2.2]
+    if c.realistic:
+        # Elevated cutaway view clears the taller physical perimeter walls.
+        extra = max(4.2, .65 * max(length, row_y[-1]))
+        over_pos = [x_min - .7, bounds["y"][0] - .9, industrial_features["shell"]["wall_height"] + extra]
     world.add_camera(name="overview", pos=over_pos, quat=_look_at_quat(over_pos, [cx, cy, 0.5]), fovy=55)
     top_pos = [cx, cy, max(length, row_y[-1]) * 1.25 + rack_top]
     world.add_camera(name="top", pos=top_pos, quat=_look_at_quat(top_pos, [cx, cy, 0], up=(0, 1, 0)), fovy=55)
+    if c.showcase:
+        aisle_y = aisles[0]["center_y"]
+        aisle_eye = [x_min + .25, aisle_y + .48, 1.53]
+        world.add_camera(name="aisle", pos=aisle_eye, fovy=54,
+                         quat=_look_at_quat(aisle_eye, [length*.55, aisle_y, 1.22]))
     spec.stat.center = [cx, cy, rack_top / 2]
     spec.stat.extent = math.hypot(x_max - x_min, row_y[-1] + c.rack_depth + 2)
 
@@ -280,20 +279,20 @@ def generate(seed: int, cfg: WarehouseConfig = WarehouseConfig()) -> Warehouse:
         "seed": seed,
         "config": asdict(c),
         "frame": "MuJoCo world: x along aisles, y across aisles, z up, metres",
-        "bounds": {"x": [x_min, x_max], "y": [-c.rack_depth / 2 - 0.5, row_y[-1] + c.rack_depth / 2 + 0.5],
-                   "z": [0.0, rack_top]},
+        "bounds": bounds,
         "drone_start": {"pos": start, "keyframe": HOVER_KEY},
         "racks": racks,
         "aisles": aisles,
         "boxes": boxes,
         "labels": labels,
+        **industrial_features,
     }
-    return Warehouse(spec=spec, semantic_map=semantic_map, label_images=images)
+    return Warehouse(spec=spec, semantic_map=semantic_map, label_images=images, sign_images=sign_images)
 
 
 def public_layout(semantic_map: dict) -> dict:
-    """What planning/perception may see: geometry of aisles and racks, no boxes or labels."""
-    return {k: v for k, v in semantic_map.items() if k not in ("boxes", "labels", "config")}
+    """Public static geometry and landmarks, without inventory or private traffic information."""
+    return {k: v for k, v in semantic_map.items() if k not in ("boxes", "labels", "config", "traffic")}
 
 
 def save(wh: Warehouse, out_dir: str | Path) -> dict[str, Path]:
@@ -307,11 +306,14 @@ def save(wh: Warehouse, out_dir: str | Path) -> dict[str, Path]:
     spec = generate(sm["seed"], WarehouseConfig(**sm["config"])).spec
     spec.modelfiledir = str(out) + os.sep     # resolve relative asset paths from the output folder
     spec.meshdir = os.path.relpath(CF2_DIR / "assets", out)
-    for name, img in wh.label_images.items():
-        Image.fromarray(img).save(out / "labels" / f"{name}.png")
-        t = spec.texture(name)
-        t.data, t.width, t.height, t.nchannel = b"", 0, 0, 3
-        t.file = f"labels/{name}.png"
+    for folder, images in (("labels", wh.label_images), ("signs", wh.sign_images)):
+        if images:
+            (out / folder).mkdir(exist_ok=True)
+        for name, img in images.items():
+            Image.fromarray(img).save(out / folder / f"{name}.png")
+            t = spec.texture(name)
+            t.data, t.width, t.height, t.nchannel = b"", 0, 0, 3
+            t.file = f"{folder}/{name}.png"
     xml = spec.to_xml()
     paths = {"scene": out / "scene.xml", "semantic_map": out / "semantic_map.json",
              "layout": out / "layout.json", "contract": out / "training_contract.json"}
@@ -319,13 +321,17 @@ def save(wh: Warehouse, out_dir: str | Path) -> dict[str, Path]:
     paths["semantic_map"].write_text(json.dumps(wh.semantic_map, indent=1))
     paths["layout"].write_text(json.dumps(public_layout(wh.semantic_map), indent=1))
     paths["contract"].write_text(json.dumps(training_contract(wh), indent=1))
+    if "navigation" in wh.semantic_map:
+        from envgen.description import describe_layout
+        paths["description"] = out / "layout_description.txt"
+        paths["description"].write_text(describe_layout(public_layout(wh.semantic_map)))
     return paths
 
 
 def training_contract(wh: Warehouse) -> dict:
     """Compact scene contract (mujoco skill convention). Task and policy interface are unresolved."""
     m = wh.spec.compile()
-    return {
+    contract = {
         "schema_version": 1,
         "readiness": {"level": "scene foundation",
                       "outstanding": ["flight controller", "perception (label reading)", "gymnasium env (reset/step)",
@@ -339,7 +345,8 @@ def training_contract(wh: Warehouse) -> dict:
                              "files": "labels/*.png (written by save())"},
         "physics": {"units": "SI", "timestep": m.opt.timestep,
                     "integrator": mujoco.mjtIntegrator(m.opt.integrator).name,
-                    "static_scene": "racks and boxes have no joints (fixed); only the drone moves"},
+                    "static_scene": ("fixed racks and boxes; drone physics plus policy-driven mocap traffic"
+                                     if m.nmocap else "racks and boxes have no joints (fixed); only the drone moves")},
         "initialization": {"keyframe": HOVER_KEY, "qpos": "drone free joint [x y z qw qx qy qz]",
                            "baseline_ctrl": list(wh.spec.key(HOVER_KEY).ctrl),
                            "note": "open-loop hover thrust only; no attitude controller yet"},
@@ -350,8 +357,18 @@ def training_contract(wh: Warehouse) -> dict:
                   "frames": "world z-up; body x forward, y left, z up; quaternions w,x,y,z"},
         "action": {"status": "unresolved"},
         "observation": {"policy": ["cf2_rgb image", "drone state"],
-                        "privileged": ["semantic_map.json (boxes, labels, SKUs)"],
-                        "public": ["layout.json (aisles, racks)"]},
+                        "privileged": ["semantic_map.json (boxes, labels, SKUs, optional traffic policies and spawn)"],
+                        "public": ["layout.json (aisles, racks, optional shell and navigation landmarks)"]},
         "task": {"status": "unresolved", "intended": "inventory scan: read box labels along aisles"},
         "randomization": {"seeded": True, "params": "WarehouseConfig ranges in semantic_map.config"},
     }
+    if wh.semantic_map["config"].get("showcase"):
+        contract["robot"]["cameras"]["inspection"].append("aisle")
+        contract["observation"]["public"].append("layout.json shell.obstacles (pallet stacks)")
+    if m.nmocap:
+        contract["readiness"]["level"] = "dynamic scene foundation (kinematic traffic)"
+        contract["readiness"]["outstanding"].extend(["learned predictive world model", "risk-aware motion planning"])
+        contract["physics"]["traffic"] = "mocap bodies with collision geometry; seeded goal-based kinematic policy"
+        contract["observation"]["tracking_proxy"] = "current NPC state, dimensions, yaw rate, lift and mask via TrafficRuntime.observe()"
+        contract["randomization"]["episode_seed"] = "traffic policy seed independent of warehouse layout seed"
+    return contract

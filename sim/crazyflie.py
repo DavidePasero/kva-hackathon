@@ -49,8 +49,16 @@ def build(scene_xml: Path = SCENE_XML, start_height: float = 0.5):
     return model, data
 
 
+def check_render_budget(model):
+    """Fail in Python before native MuJoCo aborts on oversized materials."""
+    if model.nmat > 999:
+        raise ValueError(f"Scene has {model.nmat} materials (renderer budget: 999 "
+                         "with skybox). Reduce rack/bay/level counts or use the compact preset.")
+
+
 def render_rgb(model, data, camera: str = CAMERA, width: int = 640, height: int = 480) -> np.ndarray:
     """Offscreen RGB render (H x W x 3, uint8)."""
+    check_render_budget(model)
     with mujoco.Renderer(model, height, width) as renderer:
         renderer.update_scene(data, camera=camera)
         return renderer.render()

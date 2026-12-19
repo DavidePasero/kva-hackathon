@@ -65,6 +65,25 @@ simple solution over architecture.
 - `semantic_map.json` is ground truth. `public_layout()` / layout.json (aisles, racks, bounds, start)
   is what planning may use.
 - Generated scenes go under `outputs/` (git-ignored); regenerate from the seed instead of committing them.
+- Optional `WarehouseConfig(realistic=True)` / `--realistic` adds colliding perimeter walls and
+  overhead beams, visual industrial signage/doors and lighting, and a public `navigation` graph
+  with named landmarks. Keep the same inventory RNG and the original profile as the default.
+  Sign textures export under `signs/` separately from inventory barcode textures. The scene roof
+  is intentionally open for inspection, and loading doors are closed. Use `--geometry-only` for
+  compiling/exporting and producing the public schematic when a graphics context is unavailable.
+- Dynamic profile (`--dynamic`, `WarehouseConfig(dynamic=True, realistic=True, aisle_width=2.8,
+  end_clearance=3.0)`) introduces colliding worker/forklift mocap bodies, without new joints or changes
+  to the drone. `sim.traffic.TrafficRuntime` drives them with seeded stochastic goal choice, pauses,
+  turns, bounded speeds and pairwise yielding. Actor motion is kinematic, not articulated dynamics.
+  Only the simulator owns the private traffic initializations, goals and paths. `traffic.observe()`
+  provides current synthetic tracks as a detector proxy, while `privileged_state()` and the
+  privileged rollout file are training/evaluation targets only. Layout descriptions are deterministic
+  public text (`envgen/description.py`); do not add SKUs, box/label positions or private traffic goals.
+  Separate layout seeds and episode seeds for generalization experiments.
+  See WORLD_MODEL_DATA.md for the dynamic catalogue and data interface. Keep shared traffic
+  policies and feature extraction pure NumPy. Public product prefixes are permitted, while full
+  package IDs and inventory counts remain private. Forks use separate mocap bodies, so nmocap
+  exceeds the actor count by the number of forklifts.
 - Checked with the MuJoCo skill (`mujoco_scene_check.py --key hover`, `mujoco_render_views.py`) and
   `tests/test_warehouse.py` (determinism, boxes on boards without overlap, clear aisles,
   reproducible reset, portable XML, labels on faces, textures decode, onboard camera reads labels).
