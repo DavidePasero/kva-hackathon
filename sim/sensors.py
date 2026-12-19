@@ -1,4 +1,4 @@
-"""Simulated sensors on the Crazyflie: IMU (Menagerie sensors), noisy position fix, lidar rangefinders.
+"""Simulated sensors on the Crazyflie: IMU (Menagerie sensors), noisy position fix, lidar (ray casts).
 
 The lidar is opt-in (`add_lidar` on a spec before compiling) so scenes that don't need it are unchanged.
 """
@@ -33,43 +33,59 @@ def lidar_directions(n_azimuth: int = 24, elevations_deg=(-30.0, 0.0, 30.0)) -> 
 
 def add_lidar(spec: mujoco.MjSpec, n_azimuth: int = 24, elevations_deg=(-30.0, 0.0, 30.0),
               max_range: float = 4.0) -> list[str]:
-    """Add rangefinder rays on the drone body (3 rings + up + down). Returns sensor names in ray order."""
+    """Add lidar ray sites on the drone body (3 rings + up + down). Returns site names in ray order.
+
+    Rays are cast with one `mj_multiRay` call when the scan is read (`read_lidar`), not as rangefinder
+    sensors: MuJoCo computes sensors on every physics step, and 74 rangefinders made each 2 ms step
+    ~8x slower although the controller reads the lidar at 50 Hz. Same ray test (all geom groups,
+    static geoms included, the drone body excluded)."""
     body = spec.body(DRONE_BODY)
     names = []
     for i, d in enumerate(lidar_directions(n_azimuth, elevations_deg)):
         site = f"{LIDAR_PREFIX}site_{i}"
         body.add_site(name=site, pos=[0, 0, 0], quat=_quat_z_to(d), size=[0.002, 0.002, 0.002])
-        name = f"{LIDAR_PREFIX}{i}"
-        sensor = spec.add_sensor(name=name, type=mujoco.mjtSensor.mjSENS_RANGEFINDER,
-                                 objtype=mujoco.mjtObj.mjOBJ_SITE, objname=site)
-        # MjSpec leaves the rangefinder's data spec at 0 (the XML loader defaults it to distance only).
-        prm = list(sensor.intprm)
-        prm[0] = 1 << int(mujoco.mjtRayDataField.mjRAYDATA_DIST)
-        sensor.intprm = prm
-        names.append(name)
+        names.append(site)
     return names
 
 
+_SITES: dict[int, np.ndarray] = {}
+
+
+def _lidar_sites(model: mujoco.MjModel) -> np.ndarray:
+    key = id(model)
+    if key not in _SITES:
+        ids, i = [], 0
+        while True:
+            try:
+                ids.append(model.site(f"{LIDAR_PREFIX}site_{i}").id)
+            except KeyError:
+                break
+            i += 1
+        _SITES[key] = np.array(ids, int)
+    return _SITES[key]
+
+
 def has_lidar(model: mujoco.MjModel) -> bool:
-    return any(model.sensor(i).name.startswith(LIDAR_PREFIX) for i in range(model.nsensor))
+    return len(_lidar_sites(model)) > 0
 
 
 def read_lidar(model: mujoco.MjModel, data: mujoco.MjData, max_range: float = 4.0) -> LidarScan:
-    dirs, ranges = [], []
-    i = 0
-    while True:
-        try:
-            sid = model.site(f"{LIDAR_PREFIX}site_{i}").id
-        except KeyError:
-            break
-        q = model.site_quat[sid]
-        m = np.zeros(9)
-        mujoco.mju_quat2Mat(m, q)
-        dirs.append(m.reshape(3, 3)[:, 2])
-        r = float(data.sensor(f"{LIDAR_PREFIX}{i}").data[0])
-        ranges.append(r if 0.0 <= r <= max_range else -1.0)
-        i += 1
-    return LidarScan(np.array(dirs).reshape(-1, 3), np.array(ranges))
+    sids = _lidar_sites(model)
+    n = len(sids)
+    dirs_body = np.array([model.site_quat[s] for s in sids])
+    mats = np.zeros((n, 9))
+    for k in range(n):
+        mujoco.mju_quat2Mat(mats[k], dirs_body[k])
+    dirs = mats.reshape(n, 3, 3)[:, :, 2]
+    vec = data.site_xmat[sids].reshape(n, 3, 3)[:, :, 2]          # ray directions in the world frame
+    pnt = data.site_xpos[sids[0]].copy()                          # all rays start at the body centre
+    geomid = np.zeros(n, np.int32)
+    dist = np.zeros(n)
+    body = int(model.site_bodyid[sids[0]])
+    mujoco.mj_multiRay(model, data, pnt, np.ascontiguousarray(vec).ravel(), None, 1, body, geomid, dist, None,
+                       n, max_range)
+    ranges = np.where((geomid >= 0) & (dist >= 0.0) & (dist <= max_range), dist, -1.0)
+    return LidarScan(dirs.reshape(-1, 3), ranges)
 
 
 def read_imu(model: mujoco.MjModel, data: mujoco.MjData) -> ImuReading:

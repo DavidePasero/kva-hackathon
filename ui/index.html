@@ -48,6 +48,7 @@
 <header>
   <h1>Inventory Drone</h1>
   <span class="pill">t <b id="t">-</b> s</span>
+  <span class="pill" title="simulated seconds per real second">speed <b id="rate">-</b></span>
   <span class="pill">controller <b id="ctl">-</b></span>
   <span class="pill">altitude <b id="alt">-</b> m</span>
   <span class="pill">mission <b id="phase">idle</b></span>
@@ -197,7 +198,7 @@ async function poll() {
     $('pause').textContent = paused ? '▶ Resume' : '⏸ Pause + predict';
     $('pausedBanner').style.display = paused ? 'block' : 'none';
     $('legend').style.display = paused ? 'block' : 'none';
-    $('t').textContent = s.t ?? '-'; $('ctl').textContent = (s.controller ?? '-') + (s.overfly ? ' (flying over)' : '');
+    $('t').textContent = s.t ?? '-'; $('rate').textContent = s.paused ? 'paused' : ((s.sim_rate ?? 0).toFixed(2) + 'x'); $('ctl').textContent = (s.controller ?? '-') + (s.overfly ? ' (flying over)' : '');
     $('alt').textContent = s.altitude ?? '-';
     $('contacts').textContent = (s.contacts && s.contacts.length) ? s.contacts.join(', ') : 'none';
     $('err').textContent = s.error || s.loading || '';

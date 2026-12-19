@@ -109,8 +109,15 @@ class PredictionLayer:
         worst possible action)."""
         K = points.shape[0]
         cost, rejected = np.zeros(K), np.zeros(K, bool)
+        pmin, pmax = points.reshape(-1, 3).min(axis=0), points.reshape(-1, 3).max(axis=0)
         for pred in self._all():
             for lo, hi, active, kind, prob in self._layers(pred, times, t_now, r_ins):
+                # Cheap cull: the gap between the samples' bounding box and the zone's (over all steps).
+                # A zone no sample reaches can't reject one; a soft zone 1.5 m away adds < 3e-7 per step.
+                gap = np.linalg.norm(np.maximum(np.maximum(lo.min(axis=0) - pmax, pmin - hi.max(axis=0)), 0.0))
+                if gap > (1.5 if kind == "soft" else 0.0) and not (
+                        p0 is not None and np.all((p0 >= lo.min(axis=0)) & (p0 <= hi.max(axis=0)))):
+                    continue
                 if kind == "soft":
                     gap = np.maximum(np.maximum(lo[None] - points, points - hi[None]), 0.0)
                     d = np.linalg.norm(gap, axis=-1)
