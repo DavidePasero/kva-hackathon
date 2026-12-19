@@ -15,3 +15,22 @@ class ImuReading:
 class LidarScan:
     directions_body: np.ndarray  # (N, 3) unit rays in the body frame
     ranges: np.ndarray           # (N,) metres, -1.0 = no hit within range
+
+
+@dataclass(frozen=True, eq=False)
+class Box:
+    """Axis-aligned box [lo, hi] in world metres."""
+    lo: np.ndarray
+    hi: np.ndarray
+
+    def inflated(self, r: float) -> "Box":
+        return Box(np.asarray(self.lo, float) - r, np.asarray(self.hi, float) + r)
+
+    def contains(self, p: np.ndarray) -> np.ndarray:
+        p = np.asarray(p)
+        return np.all((p >= self.lo) & (p <= self.hi), axis=-1)
+
+    def distance(self, p: np.ndarray) -> np.ndarray:
+        p = np.asarray(p)
+        gap = np.maximum(np.maximum(self.lo - p, p - self.hi), 0.0)
+        return np.linalg.norm(gap, axis=-1)

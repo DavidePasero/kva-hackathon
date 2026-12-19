@@ -36,3 +36,9 @@ class ControllerConfig:
     # estimator
     kf_accel_sigma: float = 0.5
     kf_init_vel_sigma: float = 0.5
+    # costmap
+    voxel: float = 0.1
+    window: float = 6.0
+    k_infl: float = 10.0
+    r_infl: float = 0.55
+    decay_s: float = 3.0
