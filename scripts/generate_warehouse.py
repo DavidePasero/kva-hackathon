@@ -12,6 +12,7 @@ overview/top/cf2_rgb/track PNGs and label_closeup.png (onboard camera 0.3 m from
 Also prints a quick label readability check (onboard camera at 1280x960, 0.3 m, zxing-cpp).
 """
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -22,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 import mujoco  # noqa: E402
 from PIL import Image  # noqa: E402
 
+from envgen.catalogue import parse_aisles_arg  # noqa: E402
 from envgen.warehouse import WarehouseConfig, generate, save, public_layout  # noqa: E402
 from envgen.geometry import facility_config
 from envgen.layout_preview import render_layout_preview, render_traffic_preview  # noqa: E402
@@ -46,6 +48,11 @@ def main():
     ap.add_argument("--facility", action="store_true", help="the large 29 × 20.6 m warehouse preset")
     ap.add_argument("--workers", type=int)
     ap.add_argument("--forklifts", type=int)
+    ap.add_argument("--aisles", type=str,
+                    help="comma-separated aisle departments, e.g. 'Kitchen,Bathroom,Electronics' or 'Bathroom:sink|faucet,Pharmacy:mask|gloves'")
+    ap.add_argument("--aisles-file", type=Path, help="JSON file defining per-aisle departments and products")
+    ap.add_argument("--product-layout", choices=("blocks", "scattered"), default="blocks",
+                    help="organize aisle products into contiguous bay blocks (default) or scatter them")
     ap.add_argument("--episode-seed", type=int, help="traffic behaviour seed (defaults to layout seed)")
     ap.add_argument("--traffic-seconds", type=float, default=30.0, help="seconds of traffic-only tracking data to export at 10 Hz")
     ap.add_argument("--out", type=Path, help="default: outputs/warehouse/seed_<seed>[_realistic|_dynamic]")
@@ -54,9 +61,21 @@ def main():
     args = ap.parse_args()
     args.showcase = args.showcase or args.facility
     args.dynamic = args.dynamic or args.showcase
+    if args.aisles and args.aisles_file:
+        ap.error("use either --aisles or --aisles-file, not both")
+    default_aisles = ROOT / "aisles.json"
+    aisle_departments = None
+    if args.aisles:
+        aisle_departments = parse_aisles_arg(args.aisles)
+    elif args.aisles_file:
+        aisle_departments = tuple(json.loads(args.aisles_file.read_text()))
+    elif args.dynamic and default_aisles.exists():
+        aisle_departments = tuple(json.loads(default_aisles.read_text()))
     overrides = {name: value for name, value in {
         "n_rows": args.rows, "n_bays": args.bays, "n_levels": args.levels,
         "n_workers": args.workers, "n_forklifts": args.forklifts,
+        "aisle_departments": aisle_departments,
+        "product_layout": args.product_layout,
     }.items() if value is not None}
     if not (args.headless or args.geometry_only):
         ensure_viewer_runtime()
@@ -80,6 +99,9 @@ def main():
     sm = wh.semantic_map
     print(f"seed {args.seed}: {len(sm['racks'])} racks, {len(sm['aisles'])} aisles, "
           f"{len(sm['boxes'])} boxes, {len(sm['labels'])} labels, {model.ngeom} geoms -> {out}")
+    exported = [paths[k].name for k in ("description", "markdown", "csv") if k in paths]
+    if exported:
+        print("LLM info files:", ", ".join(exported))
     if cfg.realistic:
         render_layout_preview(sm, out / "layout_preview.png")
     traffic = None

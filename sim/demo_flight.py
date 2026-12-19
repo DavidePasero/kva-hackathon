@@ -22,6 +22,8 @@ class DemoFlight:
     def __init__(self, model, layout, cycle=True):
         self.mass = float(model.body("cf2").mass[0])
         self.g = abs(float(model.opt.gravity[2]))
+        # Read signed moment gears instead of assuming the vendored torque scale.
+        self.moment_gear = np.diag(model.actuator_gear[1:4, 3:6]).copy()
         self.home = np.asarray(layout["drone_start"]["pos"], dtype=float)
         self.high = self.home.copy()
         self.high[2] = 2.1
@@ -64,7 +66,9 @@ class DemoFlight:
             [2*(x*z-y*w), 2*(y*z+x*w), 1-2*(x*x+y*y)]])
         err = .5*(desired.T @ orientation - orientation.T @ desired)
         rot_error = np.array([err[2,1],err[0,2],err[1,0]])
-        # Vendored moment actuators have negative 1e-5 N*m gears.
-        ctrl_moments = np.clip((.00021*rot_error + .00010*data.qvel[3:6]) / 1e-5, -1., 1.)
+        # Convert the desired body torque to normalized actuator commands.
+        # This preserves the demo gains if the control team changes torque authority.
+        moment = -(.00021*rot_error + .00010*data.qvel[3:6])
+        ctrl_moments = np.clip(moment / self.moment_gear, -1., 1.)
         thrust = np.clip(force @ orientation[:,2], 0., .35)
         return np.r_[thrust, ctrl_moments]

@@ -1,0 +1,22 @@
+[
+  {
+    "name": "Bathroom",
+    "products": ["sink", "faucet", "shower head"]
+  },
+  {
+    "name": "Electronics",
+    "products": ["monitor", "cable", "adapter"]
+  },
+  {
+    "name": "Hardware",
+    "products": ["drill", "wrench", "screw kit"]
+  },
+  {
+    "name": "Office",
+    "products": ["paper", "pen", "folder"]
+  },
+  {
+    "name": "Kitchen",
+    "products": ["kettle", "pan", "bowl"]
+  }
+]

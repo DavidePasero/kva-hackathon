@@ -1,7 +1,7 @@
 """Shared geometry without renderer or MuJoCo imports."""
 from dataclasses import dataclass
 
-from envgen.catalogue import department
+from envgen.catalogue import product_blocks, resolve_departments
 from envgen.routes import routes
 from envgen.spawn import spawn
 
@@ -37,6 +37,8 @@ class WarehouseConfig:
     n_workers: int = 2
     n_forklifts: int = 1
     ceiling_height: float = 0.0     # optional minimum industrial ceiling height
+    aisle_departments: tuple | None = None  # optional per-aisle department presets or (name, products) specs
+    product_layout: str = "blocks"  # "blocks" (organized contiguous bay blocks) or "scattered"
 
 
 def facility_config(**overrides):
@@ -54,6 +56,8 @@ def facility_config(**overrides):
 
 
 def validate(cfg):
+    if cfg.product_layout not in ("blocks", "scattered"):
+        raise ValueError(f"product_layout must be 'blocks' or 'scattered', got {cfg.product_layout!r}")
     if cfg.showcase and not cfg.dynamic:
         raise ValueError("showcase requires a dynamic scene")
     if cfg.realistic and (cfg.n_rows < 2 or cfg.end_clearance < 1.2):
@@ -62,6 +66,8 @@ def validate(cfg):
                         or cfg.n_rows < 2 or cfg.n_bays * cfg.bay_width < 2.0
                         or min(cfg.n_workers, cfg.n_forklifts) < 0):
         raise ValueError("dynamic profile needs realistic=True, >=2.4 m aisles, >=2.7 m ends, >=2 racks and >=2 m rack length")
+    if cfg.aisle_departments is not None:
+        resolve_departments(max(1, cfg.n_rows - 1), cfg.aisle_departments)
 
 
 def geometry(c):
@@ -82,12 +88,18 @@ def geometry(c):
                       "height": rack_top, "faces_aisles": faces})
 
     x_min, x_max = -c.end_clearance, length + c.end_clearance
+    shelf_z = [round(c.base_height, 5), round(c.base_height + (c.n_levels - 1) * c.level_height + 0.35, 5)]
+    depts = resolve_departments(max(0, c.n_rows - 1), c.aisle_departments) if (c.dynamic or c.aisle_departments is not None) else None
     for a in range(c.n_rows - 1):
         yc = row_y[a] + row_pitch / 2
-        aisles.append({"id": a, "center_y": yc, "width": c.aisle_width, "x_range": [x_min, x_max],
-                       "between_racks": [a, a + 1]})
-        if c.dynamic:
-            aisles[-1].update(department(a))
+        aisle_entry = {"id": a, "center_y": yc, "width": c.aisle_width, "x_range": [x_min, x_max],
+                       "between_racks": [a, a + 1], "n_bays": c.n_bays, "bay_width": c.bay_width,
+                       "n_levels": c.n_levels, "shelf_z_range": shelf_z}
+        if depts is not None:
+            aisle_entry.update(depts[a])
+            if c.product_layout == "blocks":
+                aisle_entry["blocks"] = product_blocks(depts[a]["products"], c.n_bays, c.bay_width)
+        aisles.append(aisle_entry)
     start = [-1.0, aisles[0]["center_y"] if aisles else row_y[0] + row_pitch / 2, c.start_height]
     bounds = {"x": [x_min, x_max], "y": [-c.rack_depth / 2 - 0.5, row_y[-1] + c.rack_depth / 2 + 0.5],
               "z": [0.0, rack_top]}
