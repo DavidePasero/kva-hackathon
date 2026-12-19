@@ -166,6 +166,8 @@ class FlightController:
             self.kf.update(fix)
         if not self.kf.initialized:
             return np.array([c.mass * c.g, 0.0, 0.0, 0.0])
+        if scan is not None:
+            self.costmap.update_lidar(scan, self.kf.p, imu.quat, t)
         if self._request is not None:
             self._apply_request()
         if self.target is None:                               # IDLE: hold where we first are

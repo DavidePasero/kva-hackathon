@@ -7,8 +7,9 @@ radius (which grows with the estimator's uncertainty) is applied at lookup time.
 import numpy as np
 from scipy.ndimage import distance_transform_edt, map_coordinates
 
+from control.attitude import quat_to_mat
 from control.config import ControllerConfig
-from control.types import Box
+from control.types import Box, LidarScan
 
 LETHAL = 1.0
 FAR = 100.0     # distance used where no obstacle exists (beyond any inflation)
@@ -46,6 +47,11 @@ class Costmap:
         for box in self.rack_boxes:
             occ |= box.contains(centres)
         self.static_dist = _distance_field(occ, cfg.voxel)
+        # lidar obstacle layer: timestamp of the last hit per voxel (-inf = clear)
+        self.lidar_time = np.full(self.shape, -np.inf)
+        self._lidar_occ = np.zeros(self.shape, bool)
+        self.dist = self.static_dist.copy()              # min over layers, what lookups use
+        self.max_range = 4.0
 
     def voxel_centres(self) -> np.ndarray:
         axes = [self.origin[i] + (np.arange(n) + 0.5) * self.cfg.voxel for i, n in enumerate(self.shape)]
@@ -65,7 +71,58 @@ class Costmap:
         return out.reshape(points.shape[:-1])
 
     def distance(self, points: np.ndarray) -> np.ndarray:
-        return self._interp(self.static_dist, np.asarray(points, float))
+        return self._interp(self.dist, np.asarray(points, float))
+
+    # -- lidar obstacle layer ---------------------------------------------------------------------
+    def _voxel_of(self, pts: np.ndarray):
+        idx = np.floor((pts - self.origin) / self.cfg.voxel).astype(np.int64)
+        ok = np.all((idx >= 0) & (idx < np.array(self.shape)), axis=-1)
+        return idx[ok]
+
+    def lidar_occupied(self, t: float) -> np.ndarray:
+        return self.lidar_time >= t - self.cfg.decay_s
+
+    def update_lidar(self, scan: LidarScan, p: np.ndarray, quat: np.ndarray, t: float) -> None:
+        """Mark every hit (people and boxes alike), clear the voxels each ray passes, expire old marks."""
+        c = self.cfg
+        dirs = scan.directions_body @ quat_to_mat(quat).T
+        ranges = np.where(scan.ranges < 0, self.max_range, scan.ranges)
+        hit = scan.ranges >= 0
+        step = c.voxel / 2
+        clear = []
+        for d, r in zip(dirs, ranges):
+            n = int(max(r - c.voxel, 0.0) / step)
+            if n:
+                clear.append(p + d * (np.arange(1, n + 1) * step)[:, None])
+        if clear:
+            idx = self._voxel_of(np.concatenate(clear))
+            self.lidar_time[idx[:, 0], idx[:, 1], idx[:, 2]] = -np.inf
+        pts = p + dirs[hit] * ranges[hit, None]
+        keep = (pts[:, 2] >= 0.05) & (pts[:, 2] <= self.z_max)
+        pts = pts[keep]
+        if len(pts):
+            pts = pts[self._interp(self.static_dist, pts) > c.voxel]   # rack faces are already in the static layer
+            idx = self._voxel_of(pts)
+            self.lidar_time[idx[:, 0], idx[:, 1], idx[:, 2]] = t
+        occ = self.lidar_occupied(t)
+        if not np.array_equal(occ, self._lidar_occ):
+            self._lidar_occ = occ
+            self._rebuild(p)
+
+    def _rebuild(self, p: np.ndarray) -> None:
+        """Lidar distance field inside a window around the drone, combined with the static layer."""
+        c = self.cfg
+        self.dist = self.static_dist.copy()
+        if not self._lidar_occ.any():
+            return
+        half = int(np.ceil(c.window / 2 / c.voxel))
+        ctr = np.floor((p - self.origin) / c.voxel).astype(int)
+        x0, x1 = max(ctr[0] - half, 0), min(ctr[0] + half, self.shape[0])
+        y0, y1 = max(ctr[1] - half, 0), min(ctr[1] + half, self.shape[1])
+        if x0 >= x1 or y0 >= y1:
+            return
+        sub = _distance_field(self._lidar_occ[x0:x1, y0:y1, :], c.voxel)
+        self.dist[x0:x1, y0:y1, :] = np.minimum(self.dist[x0:x1, y0:y1, :], sub)
 
     def cost(self, points: np.ndarray, r_ins: float) -> np.ndarray:
         # Interpolate DISTANCE, then map to cost: interpolating a cost field would shave the lethal
