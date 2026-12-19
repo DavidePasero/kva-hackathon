@@ -252,10 +252,13 @@ def main():
     name = args.out or f"seed{args.seed}_aisle{args.aisle}_{args.end}_ep{args.episode}" + ("_lidar" if args.no_predictions else "")
     out = ROOT / "outputs" / "costmap_viz" / f"{name}.mp4"
     out.parent.mkdir(parents=True, exist_ok=True)
-    # H.264 (avc1) where available (macOS); OpenCV's Linux wheel has no H.264 encoder -> MPEG-4 Part 2
-    vw = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*"avc1"), FPS, (W, H))
-    if not vw.isOpened():
-        vw = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*"mp4v"), FPS, (W, H))
+    # H.264 (avc1) on macOS; OpenCV's Linux wheel has no H.264 encoder (trying it prints FFmpeg errors),
+    # so Linux uses MPEG-4 Part 2 directly
+    vw = None
+    for codec in (("avc1", "mp4v") if sys.platform == "darwin" else ("mp4v",)):
+        vw = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*codec), FPS, (W, H))
+        if vw.isOpened():
+            break
     if not vw.isOpened():
         sys.exit(f"cannot open a video writer for {out}")
     every = round(1 / (FPS * sim.model.opt.timestep))
