@@ -24,7 +24,9 @@ simple solution over architecture.
   warehouse bodies, compile.
 - **Frames**: MuJoCo world is z-up, metres. Crazyflie body frame is x forward, y left, z up.
 - **Crazyflie control** (Menagerie actuators): `body_thrust` total thrust in N (0–0.35; hover
-  0.26487 = 0.027 kg × g), `x_moment`/`y_moment`/`z_moment` in [-1, 1] scaled by 1e-5 N·m. There
+  0.26487 = 0.027 kg × g), `x_moment`/`y_moment`/`z_moment` in [-1, 1] scaled by 1e-5 N·m ×
+  `torque_scale` (default 100 ⇒ ±1e-3 N·m, set in `sim/crazyflie.py` via MjSpec; Menagerie's original
+  tilts ~100× slower than a real Crazyflie: full roll torque for 1 s gave only 12°). There
   are no individual motors. Open-loop hover thrust stays level for a short time only; a
   controller is needed for real flight.
 - **Onboard camera**: `cf2_rgb`, added in `sim/crazyflie.py`, 5 cm ahead of the body centre,
