@@ -33,3 +33,6 @@ class ControllerConfig:
     k_att: tuple = (3.5e-3, 3.5e-3, 1.2e-3)
     k_rate: tuple = (5.2e-4, 5.2e-4, 3.5e-4)
     yaw_rate_max: float = 1.5
+    # estimator
+    kf_accel_sigma: float = 0.5
+    kf_init_vel_sigma: float = 0.5
