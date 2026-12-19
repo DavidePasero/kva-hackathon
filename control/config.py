@@ -62,4 +62,11 @@ class ControllerConfig:
     hold_radius: float = 0.3
     hold_kp: float = 4.0
     hold_kd: float = 3.0
+    # NN prediction layer
+    eps: float = 0.05                  # hard modes = smallest top set with probability >= 1 - eps
+    v_max_npc: tuple = (("human", 2.0), ("forklift", 3.0))   # worst-case speeds (placeholders)
+    worst_horizon: float = 0.5
+    stale_s: float = 1.0
+    growth: tuple = (0.1, 0.2)         # prediction-error margin 0.1 m + 0.2 m/s * t
+    w_soft: float = 1.0                # soft-mode cost relative to the costmap critic
     target_band_margin: float = 0.15   # keep targets this far inside the altitude band (sampling can't settle on a hard edge)

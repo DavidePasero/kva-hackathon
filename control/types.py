@@ -44,3 +44,24 @@ class Status(str, Enum):
     ARRIVED = "ARRIVED"
     ESCAPING = "ESCAPING"
     BRAKING = "BRAKING"
+
+
+@dataclass(frozen=True, eq=False)
+class NpcPrediction:
+    """The world model's output for one NPC (humans, forklifts). Times are sim seconds."""
+    npc_id: str
+    npc_type: str                # "human" | "forklift"
+    stamp: float                 # time of the last observation (the model's input)
+    last_obs: np.ndarray         # (3,) x, y, yaw at `stamp`
+    dims: np.ndarray             # (3,) length, width, height
+    trajectories: np.ndarray     # (K, T, 6) x, y, vx, vy, yaw, lift_height at stamp + (i+1)*dt
+    probs: np.ndarray            # (K,)
+    dt: float = 0.1
+
+
+def predictions_from_world_model(traj: np.ndarray, probs: np.ndarray, npc_ids, npc_types, last_obs: np.ndarray,
+                                 dims: np.ndarray, stamp: float) -> list:
+    """Adapter from the world model's tensors (1, N, K, 50, 6) and (1, N, K)."""
+    return [NpcPrediction(npc_ids[i], npc_types[i], float(stamp), np.asarray(last_obs[i], float),
+                          np.asarray(dims[i], float), np.asarray(traj[0, i], float), np.asarray(probs[0, i], float))
+            for i in range(traj.shape[1])]

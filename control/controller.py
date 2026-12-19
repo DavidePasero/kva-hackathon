@@ -10,7 +10,8 @@ from control.costmap import LETHAL, Costmap
 from control.estimator import PositionKF
 from control.mppi import Mppi, MppiResult, clip_xy_octagon
 from control.planner import AislePlanner, Reference
-from control.types import ImuReading, LidarScan, Status
+from control.predictions import PredictionLayer
+from control.types import ImuReading, LidarScan, NpcPrediction, Status
 
 
 def _yaw(quat: np.ndarray) -> float:
@@ -33,6 +34,8 @@ class FlightController:
         self.costmap = Costmap(layout, cfg)
         self.mppi = Mppi(cfg, np.random.default_rng(seed))
         self.planner = AislePlanner(layout, cfg)
+        self.predictions = PredictionLayer(cfg)
+        self._t = 0.0
         self.reference: Reference | None = None
         self._request = None
         self.yaw_goal = None
@@ -61,6 +64,10 @@ class FlightController:
         self._request = ("aisle", int(aisle_id), end)
         if self.kf.initialized:
             self._apply_request()
+
+    def update_predictions(self, preds: list[NpcPrediction]) -> None:
+        """The world model's latest NPC predictions (any rate); they sit on top of the costmap."""
+        self.predictions.update(preds)
 
     def _clamp_target(self, q: np.ndarray) -> np.ndarray:
         cm = self.costmap
@@ -93,7 +100,9 @@ class FlightController:
         # from a rack face) must stay reachable, while going deeper toward the obstacle still costs.
         c_goal = float(self.costmap.cost(self.target, self.r_ins)) if self.target is not None else 0.0
         c_goal = min(c_goal, 0.5)
-        return np.maximum(c - c_goal, 0.0).sum(axis=1), (c >= LETHAL).any(axis=1)
+        cost, rejected = np.maximum(c - c_goal, 0.0).sum(axis=1), (c >= LETHAL).any(axis=1)
+        p_cost, p_rej = self.predictions.evaluate(points, times, self._t, self.r_ins)
+        return cost + p_cost, rejected | p_rej
 
     def _reference(self) -> np.ndarray:
         c = self.cfg
@@ -161,6 +170,7 @@ class FlightController:
     # -- 500 Hz ----------------------------------------------------------------------------------
     def step(self, t: float, imu: ImuReading, fix: np.ndarray | None, scan: LidarScan | None) -> np.ndarray:
         c = self.cfg
+        self._t = t
         self.kf.predict(imu, c.dt)
         if fix is not None:
             self.kf.update(fix)
