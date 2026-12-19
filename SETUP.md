@@ -72,7 +72,10 @@ uv run python scripts/smoke_test.py --headless
 # expect 5 lines starting with [PASS]; images in outputs/smoke/cf2_rgb.png and track.png
 
 uv run pytest
-# expect: 3 passed
+# expect: 3 passed, 1 skipped (the skipped one is the viewer test below)
+
+KVA_VIEWER_TEST=1 uv run pytest tests/test_viewer.py   # needs a display; opens a window for ~1 s
+# expect: 1 passed (viewer opens and the process exits cleanly)
 
 uv run python scripts/smoke_test.py             # needs a display; opens the MuJoCo viewer
 # expect a 6th line "[PASS] viewer opens"; close the window to exit
@@ -103,14 +106,22 @@ session in the repo folder. Nothing to install.
 
 ### Linux
 
-Not yet tested on Linux. Whoever goes first, please fix this section with what actually happened.
+Tested on Ubuntu 24.04 x86_64 (Intel iGPU + NVIDIA, X11), uv 0.13.5: all step 4 checks pass.
 
+- uv may use a system Python 3.12 instead of downloading one. That's fine.
+- **Viewer crash on exit (fixed)**: with plain `mujoco.viewer.launch_passive`, the process aborts
+  after the window closes (exit 134/139: `_glfwPlatformSetTls: Assertion ... failed`,
+  `GLXBadWindow`, `free(): invalid pointer`). Cause: on Linux the viewer runs in a daemon thread,
+  `close()` only requests exit, and Python's atexit calls `glfw.terminate()` while that thread is
+  still inside GLFW. `sim.viewer.launch_passive` (a context manager) closes the viewer and joins
+  its thread; always use it.
 - **Headless rendering** (SSH, no display, CI): set a GL backend, then run the same commands:
   ```bash
   export MUJOCO_GL=egl          # GPU/driver EGL (NVIDIA, Mesa)
   # or, with no GPU at all:
   export MUJOCO_GL=osmesa PYOPENGL_PLATFORM=osmesa
   ```
+  Both backends pass the smoke test and pytest on the machine above (EGL even with no `$DISPLAY`).
   Missing libraries show up as errors mentioning `libEGL`, `libGL` or `OSMesa`. Install them on
   Ubuntu/Debian (this is the only step that needs sudo):
   `sudo apt install libegl1 libgl1 libosmesa6`.
