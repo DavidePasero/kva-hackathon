@@ -55,10 +55,12 @@ class PredictionLayer:
         c, s = np.abs(np.cos(yaw)), np.abs(np.sin(yaw))
         return c * L / 2 + s * W / 2, s * L / 2 + c * W / 2
 
-    def _boxes(self, pred: NpcPrediction, x, y, yaw, lift, infl) -> tuple[np.ndarray, np.ndarray]:
+    def _boxes(self, pred: NpcPrediction, x, y, yaw, lift, infl, z_infl) -> tuple[np.ndarray, np.ndarray]:
+        """Horizontal inflation grows with time/speed; the top only gets a fixed margin `z_infl` (an NPC
+        moves sideways, it doesn't grow taller), so the drone can fly over it."""
         hx, hy = self._half_xy(pred, yaw)
         lo = np.stack([x - hx - infl, y - hy - infl, np.full_like(x, -1.0)], axis=-1)
-        hi = np.stack([x + hx + infl, y + hy + infl, pred.dims[2] + lift + infl], axis=-1)
+        hi = np.stack([x + hx + infl, y + hy + infl, pred.dims[2] + lift + z_infl], axis=-1)
         return lo, hi
 
     def _mode_states(self, pred: NpcPrediction, mode: int, q: np.ndarray):
@@ -80,7 +82,9 @@ class PredictionLayer:
         stale = (t_now - pred.stamp) > c.stale_s
         n = len(times)
         ox, oy, oyaw = (np.full(n, v) for v in pred.last_obs)
-        lo, hi = self._boxes(pred, ox, oy, oyaw, np.zeros(n), r_ins + self.v_max.get(pred.npc_type, 3.0) * (age + tau))
+        z_infl = r_ins + c.growth[0]
+        lo, hi = self._boxes(pred, ox, oy, oyaw, np.zeros(n), r_ins + self.v_max.get(pred.npc_type, 3.0) * (age + tau),
+                             z_infl)
         yield lo, hi, (np.ones(n, bool) if stale else tau <= c.worst_horizon), "worst", 1.0
         if stale:
             return
@@ -92,7 +96,7 @@ class PredictionLayer:
         infl = r_ins + c.growth[0] + c.growth[1] * tau
         for kind, modes in (("hard", hard), ("soft", soft)):
             for m in modes:
-                lo, hi = self._boxes(pred, *self._mode_states(pred, m, age + tau), infl)
+                lo, hi = self._boxes(pred, *self._mode_states(pred, m, age + tau), infl, z_infl)
                 yield lo, hi, np.ones(n, bool), kind, float(p[m])
 
     # -- scene interface -----------------------------------------------------------------------------

@@ -1,4 +1,6 @@
 """NN prediction layer: mode selection, worst-case zones, staleness, adapter; criterion 4 with a crossing NPC."""
+from dataclasses import replace
+
 import numpy as np
 
 from control.config import ControllerConfig
@@ -12,6 +14,7 @@ from sim.flight import FlightSim, run, until_arrived
 CFG = ControllerConfig()
 R_INS = 0.1
 HUMAN = np.array([0.5, 0.5, 1.8])
+V_HUMAN = dict(CFG.v_max_npc)["human"]
 
 
 def walking_pred(stamp, probs=(0.7, 0.3), speed=1.0):
@@ -32,7 +35,7 @@ def test_bad_probabilities_are_cleaned():                 # Review Focus 3
 
 
 def test_stale_prediction_becomes_worst_case():            # Review Focus 3: never dropped
-    layer, t_now = PredictionLayer(CFG), 10.0
+    layer, t_now = PredictionLayer(replace(CFG, eps=0.05)), 10.0    # eps 0.05: both modes (0.7, 0.3) are hard
     times = t_now + np.array([0.1, 1.0])
     layer.update([walking_pred(stamp=t_now - 0.05)])
     fresh = layer.hard_boxes(times, t_now, R_INS)
@@ -40,7 +43,7 @@ def test_stale_prediction_becomes_worst_case():            # Review Focus 3: nev
     stale = layer.hard_boxes(times, t_now, R_INS)
     assert len(fresh[1]) == 2                              # beyond 0.5 s: the two hard modes, no worst-case zone
     assert len(stale[0]) == len(stale[1]) == 1             # stale: worst-case zone only, over the whole horizon
-    assert stale[1][0].hi[0] - stale[1][0].lo[0] > 4.0     # grown at 2 m/s for 2.5 s since the observation
+    assert stale[1][0].hi[0] - stale[1][0].lo[0] > 4.0     # grown at the worst-case speed for 2.5 s since the observation
 
 
 def test_future_stamp_treated_as_now():                    # Review Focus 3
@@ -56,7 +59,7 @@ def test_worst_case_zone_grows_at_npc_speed():
     layer, t_now = PredictionLayer(CFG), 10.0
     layer.update([walking_pred(stamp=t_now)])
     wc = layer.hard_boxes(np.array([t_now + 0.5]), t_now, R_INS)[0][0]   # worst-case zone listed first
-    assert abs((wc.hi[0] - wc.lo[0]) / 2 - (0.25 + R_INS + 2.0 * 0.5)) < 1e-6
+    assert abs((wc.hi[0] - wc.lo[0]) / 2 - (0.25 + R_INS + V_HUMAN * 0.5)) < 1e-6
 
 
 def test_soft_mode_costs_but_never_rejects():

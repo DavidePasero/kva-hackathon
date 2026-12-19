@@ -45,6 +45,7 @@ class FlightController:
         self._request = None
         self._goal_request = None
         self.escape_aisle = None
+        self.overfly_z = None                  # raised reference altitude while flying over an NPC
         self.yaw_goal = None
         self.mode = Status.IDLE
         self.status = Status.IDLE
@@ -115,29 +116,41 @@ class FlightController:
         x0, x1, y0, y1 = rect
         return box.lo[0] < x1 and box.hi[0] > x0 and box.lo[1] < y1 and box.hi[1] > y0
 
+    def _z_cap(self) -> float:
+        """Highest reference altitude: the band top minus the target margin."""
+        return self.costmap.band[1] - self.cfg.target_band_margin
+
+    def _overflyable(self, boxes) -> bool:
+        """An NPC whose predicted boxes all stay low enough to fly over (with clearance) inside the band."""
+        return bool(boxes) and max(b.hi[2] for b in boxes) + self.cfg.overfly_clearance <= self._z_cap()
+
     def _occupied_aisles(self) -> dict[int, float]:
         """Aisles any hard prediction box enters over the horizon get a high traversal cost."""
         if not self.predictions._all():
             return {}
-        boxes = [b for step in self.predictions.hard_boxes(self._horizon_times(), self._t, self.r_ins, include_worst=False)
-                 for b in step]
+        boxes = [b for steps in self.predictions.hard_boxes_by_npc(self._horizon_times(), self._t, self.r_ins,
+                                                                   include_worst=False)
+                 if not self._overflyable([b for step in steps for b in step])     # flown over, not routed around
+                 for step in steps for b in step]
         return {a: 10.0 for a in range(len(self.planner.aisles))
                 if any(self._overlaps(b, self._aisle_rect(a)) for b in boxes)}
 
     def _aisle_threat(self, a: int) -> float | None:
-        """x of a moving obstacle predicted inside aisle `a` and closing on the drone, else None."""
+        """x of an obstacle predicted inside aisle `a`, closing on the drone and within `escape_distance`, else None."""
         p = self.kf.p
         rect = self._aisle_rect(a)
         for steps in self.predictions.hard_boxes_by_npc(self._horizon_times(), self._t, self.r_ins, include_worst=False):
             boxes = [b for step in steps for b in step]
-            if not any(self._overlaps(b, rect) for b in boxes):
-                continue
+            if not any(self._overlaps(b, rect) for b in boxes) or self._overflyable(boxes):
+                continue                                                            # elsewhere, or flown over
             first = [b for b in steps[0]] or boxes
             last = [b for b in steps[-1]] or boxes
             cx0 = np.mean([(b.lo[0] + b.hi[0]) / 2 for b in first])
             cx1 = np.mean([(b.lo[0] + b.hi[0]) / 2 for b in last])
-            near = any(b.distance(p) < 1.0 for b in boxes)
-            if abs(cx1 - p[0]) < abs(cx0 - p[0]) - 0.05 or near:
+            closing = abs(cx1 - p[0]) < abs(cx0 - p[0]) - 0.05
+            soon = [b for t, step in zip(self._horizon_times(), steps) if t - self._t <= self.cfg.escape_lookahead
+                    for b in step] or first
+            if closing and any(b.distance(p) < self.cfg.escape_distance for b in soon):
                 return float(cx0)
         return None
 
@@ -161,12 +174,15 @@ class FlightController:
         self.mppi.reset()
 
     def _escape_over(self) -> bool:
-        """The escaped aisle is clear over the horizon and no MOVING NPC is predicted within 1.5 m of the
-        drone (a standing one is kept at a distance by the costmap/lidar and MPPI as usual)."""
+        """The drone is out of the escaped aisle (or the aisle is clear over the horizon) and no MOVING NPC is
+        predicted within 1.5 m of it (a standing one is kept at a distance by the costmap/lidar and MPPI as
+        usual). An aisle that stays occupied (NPCs picking at shelves) is then avoided by the planner's
+        aisle cost instead of holding the escape until it empties."""
         rect, p = self._aisle_rect(self.escape_aisle), self.kf.p
+        outside = self.planner.aisle_of(p) != self.escape_aisle
         for steps in self.predictions.hard_boxes_by_npc(self._horizon_times(), self._t, self.r_ins, include_worst=False):
             boxes = [b for step in steps for b in step]
-            if any(self._overlaps(b, rect) for b in boxes):
+            if not outside and any(self._overlaps(b, rect) for b in boxes):
                 return False
             ctr = [(b.lo[:2] + b.hi[:2]) / 2 for step in steps for b in step]
             moving = len(ctr) > 1 and max(np.linalg.norm(c - ctr[0]) for c in ctr) > 0.3
@@ -201,8 +217,35 @@ class FlightController:
     def _reference(self) -> np.ndarray:
         c = self.cfg
         if self.reference is not None:
-            return self.reference.window(self.kf.p, c.mppi_t, c.mppi_dt)[0]
-        return straight_reference(self.kf.p, self.target, c.mppi_t, c.mppi_dt, c.cruise_speed)
+            ref = self.reference.window(self.kf.p, c.mppi_t, c.mppi_dt)[0]
+        else:
+            ref = straight_reference(self.kf.p, self.target, c.mppi_t, c.mppi_dt, c.cruise_speed)
+        return self._overfly(ref)
+
+    def _overfly(self, ref: np.ndarray) -> np.ndarray:
+        """Raise the reference over NPCs predicted on the path within the horizon (hard modes and worst-case
+        zone), if their box top + clearance fits under the band top; back to the planned altitude once the
+        path is clear. NPCs too tall to fly over are left to MPPI rejection and the aisle escape."""
+        if not self.predictions._all():
+            self.overfly_z = None
+            return ref
+        z_need = -np.inf
+        margin = self.cfg.overfly_lateral
+        for steps in self.predictions.hard_boxes_by_npc(self._horizon_times(), self._t, self.r_ins):
+            boxes = [b for step in steps for b in step]
+            if not self._overflyable(boxes):
+                continue
+            for b in boxes:
+                on_path = np.all((ref[:, :2] >= b.lo[:2] - margin) & (ref[:, :2] <= b.hi[:2] + margin), axis=1)
+                if on_path.any():
+                    z_need = max(z_need, b.hi[2] + self.cfg.overfly_clearance)
+        if not np.isfinite(z_need):
+            self.overfly_z = None
+            return ref
+        self.overfly_z = min(z_need, self._z_cap())
+        ref = ref.copy()
+        ref[:, 2] = np.maximum(ref[:, 2], self.overfly_z)
+        return ref
 
     def _update_yaw(self, ref: np.ndarray) -> None:
         """TRANSIT: face the direction of travel until the hold radius, then the goal yaw."""

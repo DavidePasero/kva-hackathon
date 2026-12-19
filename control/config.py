@@ -7,7 +7,7 @@ class ControllerConfig:
     # caps
     v_xy_max: float = 1.0
     v_xy_escape: float = 1.5
-    v_z_max: float = 0.5
+    v_z_max: float = 1.0             # fast enough to climb over a worker within the 2 s MPPI horizon
     a_xy_max: float = 2.5
     a_z_range: tuple = (-2.5, 2.0)
     tilt_max_deg: float = 20.0
@@ -63,8 +63,12 @@ class ControllerConfig:
     hold_kp: float = 4.0
     hold_kd: float = 3.0
     # NN prediction layer
-    eps: float = 0.05                  # hard modes = smallest top set with probability >= 1 - eps
-    v_max_npc: tuple = (("human", 2.0), ("forklift", 3.0), ("unknown", 2.0))   # worst-case speeds (placeholders)
+    eps: float = 0.3                   # hard modes = smallest top set with probability >= 1 - eps (dominant modes only)
+    v_max_npc: tuple = (("human", 1.2), ("forklift", 1.0), ("unknown", 1.2))   # worst-case speeds (sim max: 1.05 / 0.75 m/s)
+    escape_distance: float = 0.75      # start an escape only when a closing NPC's hard box is this near
+    escape_lookahead: float = 1.0      # ... now or within this many seconds (time to back out of the aisle)
+    overfly_clearance: float = 0.3     # fly this far above a predicted NPC box on the path (if under the band top)
+    overfly_lateral: float = 0.3       # an NPC box this close to the reference path counts as on the path
     # lidar tracking (deterministic motion estimate, independent of the NN)
     track_gate: float = 0.5
     track_window: float = 0.5
@@ -75,7 +79,7 @@ class ControllerConfig:
     track_evidence_ratio: float = 0.3  # ... and at least this fraction of the track's hits
     worst_horizon: float = 0.5
     stale_s: float = 1.0
-    growth: tuple = (0.1, 0.2)         # prediction-error margin 0.1 m + 0.2 m/s * t
+    growth: tuple = (0.1, 0.15)        # prediction-error margin 0.1 m + 0.15 m/s * t
     w_soft: float = 1.0                # soft-mode cost relative to the costmap critic
     w_inside: float = 200.0            # cost per metre of depth, per step, inside a zone that already contains the drone
     # last-line safety brake (raw lidar, 500 Hz)

@@ -115,6 +115,7 @@ uv sync
 uv run python scripts/smoke_test.py [--headless]
 uv run python scripts/generate_warehouse.py --seed N [--headless]
 uv run python scripts/fly_to_aisle.py --seed N --aisle A [--end far] [--headless]   # MPPI flight controller demo
+uv run python scripts/costmap_viz.py --seed N --aisle A --episode E [--no-predictions]   # costmap video, live NPCs
 uv run pytest
 MUJOCO_GL=egl uv run pytest        # Linux without a display
 ```
@@ -135,4 +136,8 @@ MUJOCO_GL=egl uv run pytest        # Linux without a display
   forks included) with mode probabilities; `occupancy_probability(boxes, points, t)` -> P(occupied)
   for rollout points; `risk_level` -> danger (>= 0.3) / low (>= 0.05). `sim.prediction_bridge` gives
   the `NpcPrediction` dicts of the controller design.
+- Live loop (`sim/live_prediction.py`): `LiveTraffic(sim, semantic_map, layout, controller=ctl)` is a
+  `run(..., on_step=...)` hook that moves the NPC mocap bodies inside a `FlightSim` and every 0.1 s
+  sends world-model `NpcPrediction`s (stamped with sim time) to `ctl.update_predictions`. Only
+  `TrafficPolicy.observe()` reaches the model; traffic gets a 2 s warm-up so predictions exist at t=0.
 - PyTorch 2.16.0 (CPU / MPS, no CUDA). `worldmodel` must not import `mujoco`.
