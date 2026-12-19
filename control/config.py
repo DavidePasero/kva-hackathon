@@ -42,3 +42,16 @@ class ControllerConfig:
     k_infl: float = 10.0
     r_infl: float = 0.55
     decay_s: float = 3.0
+    # MPPI (Nav2-style sampling MPC)
+    mppi_k: int = 1000
+    mppi_t: int = 40
+    mppi_dt: float = 0.05
+    mppi_sigma: tuple = (0.8, 0.8, 0.4)
+    mppi_lambda: float = 1.0
+    sg_window: int = 9
+    sg_order: int = 3
+    w_path: float = 1.0      # weak path following ...
+    w_goal: float = 60.0     # ... strong pull to the horizon-end carrot (escapes local traps, Nav2-style)
+    w_cost: float = 50.0
+    w_effort: float = 0.1
+    w_smooth: float = 0.5
