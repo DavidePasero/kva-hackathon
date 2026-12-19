@@ -49,9 +49,10 @@ class Mission:
         self.feed.append(f"[{t:5.1f}s] {text}")
 
     # -- phases ----------------------------------------------------------------------------------
-    def start(self, t: float = 0.0):
+    def start(self, t: float = 0.0, plan=None):
+        """Plan with the LLM (or take a `plan` made earlier, e.g. off the simulation thread) and go."""
         self.log(t, "task", f"Task: {self.task}")
-        self.plan = plan_with_llm(self.llm, self.layout, self.task)
+        self.plan = plan if plan is not None else plan_with_llm(self.llm, self.layout, self.task)
         self.queue = list(self.plan.viewpoints)
         self.log(t, "plan", f"LLM plan: {len(self.queue)} scan points for {', '.join(self.plan.target_products) or '?'}"
                             f" (prefix {', '.join(self.plan.target_prefixes) or '?'})",

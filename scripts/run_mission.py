@@ -55,7 +55,9 @@ def box_corners_aabb(box):
 
 
 class MissionVideo:
-    def __init__(self, sim, ctl, mission, semantic_map, path):
+    def __init__(self, sim, ctl, mission, semantic_map, path=None, *, distance=2.2, elevation=-22.0,
+                 azimuth=None, highlight_alpha=0.45):
+        """`azimuth=None`: chase from behind, turning with the scan point's yaw; else a fixed azimuth."""
         self.sim, self.ctl, self.mission, self.sm = sim, ctl, mission, semantic_map
         m = sim.model
         m.vis.global_.offwidth, m.vis.global_.offheight = CAM_W, CAM_H
@@ -68,8 +70,10 @@ class MissionVideo:
         self.opt.flags[mujoco.mjtVisFlag.mjVIS_RANGEFINDER] = False
         self.cam = mujoco.MjvCamera()
         self.cam.type = mujoco.mjtCamera.mjCAMERA_FREE
-        self.cam.azimuth, self.cam.elevation, self.cam.distance = 0.0, -22.0, 2.2
-        self.writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"avc1"), FPS, (W, H))
+        self.follow = azimuth is None
+        self.cam.azimuth, self.cam.elevation, self.cam.distance = (azimuth or 0.0), elevation, distance
+        self.alpha = highlight_alpha
+        self.writer = None if path is None else cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"avc1"), FPS, (W, H))
         self.sku_of = {}
         for lab in semantic_map["labels"]:
             self.sku_of[lab["box"]] = lab["sku"]
@@ -88,9 +92,10 @@ class MissionVideo:
             m.geom_group[i] = HIDDEN
         self.opt.geomgroup[HIDDEN] = 0
         p = sim.true_pos()
-        yaw = np.degrees(ms.vp.yaw) if ms.vp is not None else self.cam.azimuth
-        d = (yaw - self.cam.azimuth + 180) % 360 - 180
-        self.cam.azimuth += 0.08 * d                                           # smooth chase from behind
+        if self.follow:
+            yaw = np.degrees(ms.vp.yaw) if ms.vp is not None else self.cam.azimuth
+            d = (yaw - self.cam.azimuth + 180) % 360 - 180
+            self.cam.azimuth += 0.08 * d                                       # smooth chase from behind
         self.cam.lookat[:] = p + 0.6 * np.array([np.cos(np.radians(self.cam.azimuth)),
                                                  np.sin(np.radians(self.cam.azimuth)), 0.0])
         self.renderer.update_scene(sim.data, camera=self.cam, scene_option=self.opt)
@@ -98,7 +103,7 @@ class MissionVideo:
         for b in self.targets():
             lo, hi = box_corners_aabb(b)
             found = self.sku_of.get(b["id"]) in ms.found
-            add_box(scn, lo, hi, (0.1, 1.0, 0.3, 0.45) if found else (1.0, 0.85, 0.0, 0.45))
+            add_box(scn, lo, hi, (0.1, 1.0, 0.3, self.alpha) if found else (1.0, 0.85, 0.0, self.alpha))
         for v in ms.visited + ms.queue:
             add_sphere(scn, v.pos, 0.025, VP_COLORS.get(v.state, (1, 1, 1, 0.5)))
         if ms.target is not None:
@@ -108,7 +113,9 @@ class MissionVideo:
         for i in self.hidden:
             m.geom_group[i] = 0
         self._hud(img)
-        self.writer.write(img)
+        if self.writer is not None:
+            self.writer.write(img)
+        return img
 
     def _hud(self, img):
         ms = self.mission
@@ -156,7 +163,8 @@ class MissionVideo:
             cv2.putText(img, txt, (38, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (230, 230, 230), 1, cv2.LINE_AA)
 
     def close(self):
-        self.writer.release()
+        if self.writer is not None:
+            self.writer.release()
         self.renderer.close()
 
 

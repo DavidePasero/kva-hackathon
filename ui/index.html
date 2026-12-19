@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Inventory Drone</title>
+<style>
+  :root { --bg:#0f1216; --panel:#171b21; --line:#262c35; --text:#e6e9ee; --muted:#8b95a3; --accent:#35c5f0; --ok:#3fd47a; --warn:#f5b83d; --bad:#f0554a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display:flex; align-items:center; gap:16px; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; font-weight:600; }
+  header .pill { padding:3px 10px; border-radius:999px; background:var(--panel); border:1px solid var(--line); color:var(--muted); font-size:12px; }
+  header .pill b { color:var(--text); font-weight:600; }
+  main { display:grid; grid-template-columns: minmax(0,1fr) 420px; gap:12px; padding:12px; height:calc(100vh - 50px); }
+  .view { position:relative; background:#000; border-radius:8px; overflow:hidden; border:1px solid var(--line); min-height:0; }
+  .view img { width:100%; height:100%; object-fit:contain; display:block; cursor:grab; user-select:none; }
+  .overlay { position:absolute; left:12px; top:12px; display:flex; flex-direction:column; gap:6px; pointer-events:none; }
+  .overlay span { background:rgba(15,18,22,.85); padding:4px 10px; border-radius:6px; font-size:13px; }
+  .viewbar { position:absolute; right:12px; top:12px; display:flex; gap:6px; }
+  .paused-banner { position:absolute; left:50%; top:12px; transform:translateX(-50%); background:rgba(245,184,61,.95); color:#111; padding:6px 14px; border-radius:6px; font-weight:600; display:none; }
+  .legend { position:absolute; left:12px; bottom:12px; background:rgba(15,18,22,.85); padding:8px 10px; border-radius:6px; font-size:12px; display:none; }
+  .legend .bar { width:180px; height:10px; border-radius:3px; background:linear-gradient(90deg,#16e016,#e8e816,#e81616); margin:4px 0; }
+  aside { display:flex; flex-direction:column; gap:10px; overflow-y:auto; min-height:0; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  section h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 8px; font-weight:600; }
+  .pov img { width:100%; border-radius:6px; display:block; background:#000; aspect-ratio:4/3; }
+  .row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+  label.f { display:flex; flex-direction:column; font-size:11px; color:var(--muted); gap:2px; }
+  input[type=number] { width:64px; background:#0f1216; color:var(--text); border:1px solid var(--line); border-radius:5px; padding:4px 6px; }
+  textarea { width:100%; min-height:62px; resize:vertical; background:#0f1216; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:8px; font:inherit; }
+  button { background:#232a33; color:var(--text); border:1px solid #333c48; border-radius:6px; padding:6px 12px; font:inherit; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); color:#05232e; border-color:var(--accent); font-weight:600; }
+  button.rec { background:var(--bad); border-color:var(--bad); color:#fff; }
+  button:disabled { opacity:.45; cursor:default; }
+  .muted { color:var(--muted); font-size:12px; }
+  .err { color:var(--bad); font-size:12px; min-height:0; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  td, th { text-align:left; padding:3px 4px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; }
+  .log { font:12px/1.35 ui-monospace, Menlo, monospace; max-height:180px; overflow-y:auto; white-space:pre-wrap; color:#cfe3ff; }
+  .modes span { display:inline-block; width:34px; text-align:center; border-radius:3px; margin-right:2px; color:#111; font-weight:600; }
+  details summary { cursor:pointer; color:var(--muted); }
+  details pre { white-space:pre-wrap; font-size:11px; max-height:260px; overflow:auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Inventory Drone</h1>
+  <span class="pill">t <b id="t">-</b> s</span>
+  <span class="pill">controller <b id="ctl">-</b></span>
+  <span class="pill">altitude <b id="alt">-</b> m</span>
+  <span class="pill">mission <b id="phase">idle</b></span>
+  <span class="pill">contacts <b id="contacts">none</b></span>
+</header>
+<main>
+  <div class="view">
+    <img id="main" src="/stream/main" alt="3D view" draggable="false">
+    <div class="overlay"><span id="hint">drag to orbit, scroll to zoom</span></div>
+    <div class="viewbar">
+      <button onclick="camera({mode:'follow'})">Follow drone</button>
+      <button onclick="camera({mode:'overview'})">Overview</button>
+    </div>
+    <div class="paused-banner" id="pausedBanner">PAUSED: world-model predictions for the next 5 s</div>
+    <div class="legend" id="legend">mode probability<div class="bar"></div>
+      <div class="row" style="justify-content:space-between"><span>0%</span><span>50%</span><span>100%</span></div>
+      <div class="muted">boxes every 0.5 s up to 5 s; line = mode path</div></div>
+  </div>
+  <aside>
+    <section class="pov"><h2>Drone camera</h2><img src="/stream/pov" alt="onboard camera"></section>
+    <section class="pov"><h2>From above</h2><img src="/stream/top" alt="top view"></section>
+
+    <section>
+      <h2>Task</h2>
+      <textarea id="task" placeholder="e.g. Go find a sink product and log its SKU and position"></textarea>
+      <div class="row" style="margin-top:6px">
+        <button id="mic" onclick="toggleMic()">🎤 Speak</button>
+        <button class="primary" id="go" onclick="startMission()">Send drone</button>
+        <button onclick="post('/api/abort')">Abort → home</button>
+        <button id="pause" onclick="togglePause()">⏸ Pause + predict</button>
+      </div>
+      <div class="muted" id="micState">GreenPT speech-to-text; edit the text before sending.</div>
+      <div class="err" id="err"></div>
+    </section>
+
+    <section>
+      <h2>Mission</h2>
+      <div id="summary" class="muted">No mission yet.</div>
+      <div class="muted" id="progress"></div>
+      <table id="found"><thead><tr><th>SKU</th><th>product</th><th>position (x, y, z) m</th></tr></thead><tbody></tbody></table>
+      <div class="log" id="log"></div>
+    </section>
+
+    <section>
+      <h2>World model (live, 10 Hz)</h2>
+      <table id="preds"><thead><tr><th>NPC</th><th>intention</th><th>5 modes (probability)</th></tr></thead><tbody></tbody></table>
+    </section>
+
+    <section>
+      <h2>Environment</h2>
+      <div class="row">
+        <label class="f">seed<input type="number" id="seed" value="0"></label>
+        <label class="f">racks<input type="number" id="rows" value="3" min="2" max="4"></label>
+        <label class="f">bays<input type="number" id="bays" value="5" min="3" max="8"></label>
+        <label class="f">workers<input type="number" id="workers" value="2" min="1" max="5"></label>
+        <label class="f">forklifts<input type="number" id="forklifts" value="1" min="0" max="2"></label>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button onclick="newEnv(false)">Generate</button>
+        <button onclick="newEnv(true)">🎲 Random new warehouse</button>
+      </div>
+      <div class="muted" id="envinfo"></div>
+      <details><summary>Warehouse description (what the LLM reads)</summary><pre id="desc"></pre></details>
+    </section>
+  </aside>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+async function post(path, body) {
+  const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body||{})});
+  return r.json();
+}
+function camera(c) { post('/api/camera', c); }
+function newEnv(random) {
+  if (random) $('seed').value = Math.floor(Math.random()*10000);
+  post('/api/new_env', {seed:+$('seed').value, rows:+$('rows').value, bays:+$('bays').value,
+                        workers:+$('workers').value, forklifts:+$('forklifts').value, episode:+$('seed').value});
+}
+function startMission() { const t = $('task').value.trim(); if (t) post('/api/mission', {task:t}); }
+let paused = false;
+function togglePause() { post('/api/pause', {paused: !paused}); }
+
+// orbit / zoom on the 3D view
+let drag = null, acc = {d_az:0, d_el:0};
+$('main').addEventListener('mousedown', e => { drag = [e.clientX, e.clientY]; });
+window.addEventListener('mouseup', () => drag = null);
+window.addEventListener('mousemove', e => {
+  if (!drag) return;
+  acc.d_az -= (e.clientX - drag[0]) * 0.35; acc.d_el -= (e.clientY - drag[1]) * 0.25; drag = [e.clientX, e.clientY];
+});
+setInterval(() => { if (acc.d_az || acc.d_el) { camera(acc); acc = {d_az:0, d_el:0}; } }, 80);
+$('main').addEventListener('wheel', e => { e.preventDefault(); camera({zoom: e.deltaY > 0 ? 1.12 : 0.89}); }, {passive:false});
+
+// microphone -> 16 kHz mono WAV -> GreenPT speech-to-text
+let rec = null;
+async function toggleMic() {
+  if (rec) { return stopMic(); }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio:true});
+    const ctx = new AudioContext();
+    const src = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(4096, 1, 1);
+    const chunks = [];
+    proc.onaudioprocess = e => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    src.connect(proc); proc.connect(ctx.destination);
+    rec = {stream, ctx, proc, src, chunks};
+    $('mic').textContent = '■ Stop'; $('mic').classList.add('rec'); $('micState').textContent = 'Listening ...';
+  } catch (e) { $('micState').textContent = 'Microphone unavailable: ' + e; }
+}
+async function stopMic() {
+  const {stream, ctx, proc, src, chunks} = rec; rec = null;
+  src.disconnect(); proc.disconnect(); stream.getTracks().forEach(t => t.stop());
+  $('mic').textContent = '🎤 Speak'; $('mic').classList.remove('rec'); $('micState').textContent = 'Transcribing ...';
+  const wav = encodeWav(chunks, ctx.sampleRate, 16000); ctx.close();
+  try {
+    const r = await fetch('/api/transcribe', {method:'POST', headers:{'Content-Type':'audio/wav'}, body: wav});
+    const j = await r.json();
+    if (j.text !== undefined) { $('task').value = j.text; $('micState').textContent = 'Transcribed by GreenPT. Edit if needed, then "Send drone".'; }
+    else $('micState').textContent = 'Transcription failed: ' + (j.error || r.status);
+  } catch (e) { $('micState').textContent = 'Transcription failed: ' + e; }
+}
+function encodeWav(chunks, inRate, outRate) {
+  const n = chunks.reduce((a, c) => a + c.length, 0), all = new Float32Array(n);
+  let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+  const ratio = inRate / outRate, len = Math.floor(n / ratio), pcm = new Int16Array(len);
+  for (let i = 0; i < len; i++) {
+    const a = Math.floor(i * ratio), b = Math.min(n, Math.floor((i + 1) * ratio)); let s = 0;
+    for (let j = a; j < b; j++) s += all[j]; s /= Math.max(1, b - a);
+    pcm[i] = Math.max(-1, Math.min(1, s)) * 0x7fff;
+  }
+  const buf = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(buf);
+  const str = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + pcm.length * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, outRate, true);
+  v.setUint32(28, outRate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data');
+  v.setUint32(40, pcm.length * 2, true); new Int16Array(buf, 44).set(pcm);
+  return new Blob([buf], {type:'audio/wav'});
+}
+
+// state polling
+function modeColor(p) { const r = Math.round(255*Math.min(1,2*p)), g = Math.round(255*Math.min(1,2*(1-p))); return `rgb(${r},${g},40)`; }
+let descShown = '';
+async function poll() {
+  try {
+    const s = await (await fetch('/api/state')).json();
+    paused = !!s.paused;
+    $('pause').textContent = paused ? '▶ Resume' : '⏸ Pause + predict';
+    $('pausedBanner').style.display = paused ? 'block' : 'none';
+    $('legend').style.display = paused ? 'block' : 'none';
+    $('t').textContent = s.t ?? '-'; $('ctl').textContent = (s.controller ?? '-') + (s.overfly ? ' (flying over)' : '');
+    $('alt').textContent = s.altitude ?? '-';
+    $('contacts').textContent = (s.contacts && s.contacts.length) ? s.contacts.join(', ') : 'none';
+    $('err').textContent = s.error || s.loading || '';
+    const m = s.mission;
+    $('phase').textContent = m ? m.phase : 'idle';
+    $('go').disabled = !!(m && ['planning','scanning','sweep'].includes(m.phase));
+    if (m) {
+      $('summary').textContent = m.summary ? `LLM plan: ${m.summary}` : (m.phase === 'planning' ? 'LLM is planning ...' : '');
+      $('progress').textContent = `targets: ${m.products.join(', ') || '?'} · scan points ${m.points_done}/${m.points_total} · found ${m.found.length}`;
+      $('found').tBodies[0].innerHTML = m.found.map(f => `<tr><td>${f.sku}</td><td>${f.product}</td><td>${(f.position||[]).map(x=>x.toFixed(2)).join(', ')}</td></tr>`).join('');
+      const log = $('log'), atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+      log.textContent = m.log.join('\n'); if (atBottom) log.scrollTop = log.scrollHeight;
+    }
+    $('preds').tBodies[0].innerHTML = (s.predictions||[]).map(p =>
+      `<tr><td>${p.id}</td><td>${p.intention} <span class="muted">${Math.round(p.intention_p*100)}%</span></td>` +
+      `<td class="modes">${p.modes.map(q => `<span style="background:${modeColor(q)}">${Math.round(q*100)}</span>`).join('')}</td></tr>`).join('');
+    if (s.env) $('envinfo').textContent = `current: seed ${s.env.seed}, ${s.env.rows} racks x ${s.env.bays} bays, ${s.env.workers} workers, ${s.env.forklifts} forklifts`;
+    if (s.description && s.description !== descShown) { $('desc').textContent = s.description; descShown = s.description; }
+  } catch (e) {}
+  setTimeout(poll, 400);
+}
+poll();
+</script>
+</body>
+</html>

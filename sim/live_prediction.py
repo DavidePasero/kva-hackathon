@@ -49,7 +49,7 @@ class LiveTraffic:
     0.1 s, sends world-model predictions to `controller.update_predictions` (if a controller is given)."""
 
     def __init__(self, sim, semantic_map: dict, layout: dict, controller=None, episode_seed: int = 0,
-                 predictor: LivePredictor | None = None, warmup_s: float = HISTORY / HZ):
+                 predictor: LivePredictor | None = None, warmup_s: float = HISTORY / HZ, setup=None):
         self.sim, self.controller = sim, controller
         self.dt = float(sim.model.opt.timestep)
         self.every = round(1.0 / (HZ * self.dt))
@@ -57,6 +57,9 @@ class LiveTraffic:
             raise ValueError("physics timestep must divide a 10 Hz interval")
         self.runtime = TrafficRuntime(sim.model, sim.data, semantic_map, episode_seed)
         self.runtime.reset(episode_seed)
+        if setup is not None:
+            setup(self.runtime)                         # demo scripting: place NPCs / assign jobs before warm-up
+            self.runtime._sync()
         self.predictor = predictor if predictor is not None else (LivePredictor(layout) if controller else None)
         self.predictions: list[NpcPrediction] = []
         self.n_updates = 0

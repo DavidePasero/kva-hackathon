@@ -67,3 +67,23 @@ class GreenPT:
                 self.calls += 1
                 self.seconds += time.perf_counter() - t0
         raise LLMError(f"GreenPT call failed after {retries + 1} attempts: {last}")
+
+
+LISTEN_URL = "https://api.greenpt.ai/v1/listen"     # GreenPT speech-to-text (Deepgram-compatible)
+
+
+def transcribe(audio: bytes, content_type: str = "audio/wav", language: str = "en", model: str = "green-s",
+               api_key: str | None = None, timeout: float = 300.0) -> str:
+    """Speech -> text with GreenPT. Raw audio body, `Authorization: Token <key>`; returns the transcript."""
+    key = api_key or load_env().get("GREEN_PT_API_KEY", "")
+    if not key:
+        raise LLMError("GREEN_PT_API_KEY missing: put it in .env")
+    url = f"{LISTEN_URL}?model={model}&language={language}&smart_format=true&punctuate=true"
+    req = urllib.request.Request(url, data=audio, method="POST",
+                                 headers={"Authorization": f"Token {key}", "Content-Type": content_type})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            reply = json.load(r)
+    except urllib.error.HTTPError as e:
+        raise LLMError(f"transcription failed: HTTP {e.code} {e.read()[:200]!r}") from e
+    return reply["results"]["channels"][0]["alternatives"][0]["transcript"]
