@@ -30,7 +30,10 @@ simple solution over architecture.
 - **Onboard camera**: `cf2_rgb`, added in `sim/crazyflie.py`, 5 cm ahead of the body centre,
   looking along body +x, fovy 60°, rendered 640×480 by default. `track` is Menagerie's chase cam.
 - **Viewer**: any script that opens `mujoco.viewer` must call `sim.viewer.ensure_viewer_runtime()`
-  first (relaunches under `mjpython` on macOS with the libpython path uv's Python needs).
+  first (relaunches under `mjpython` on macOS with the libpython path uv's Python needs), and must
+  open it with `with sim.viewer.launch_passive(model, data) as viewer:`, not
+  `mujoco.viewer.launch_passive`. On Linux the plain version leaves the viewer thread tearing down
+  while Python exits, and GLFW aborts the process (exit 134/139).
 - **Randomness**: always `np.random.default_rng(seed)` passed explicitly; no global
   `np.random.seed` / `random`. The same seed must produce the same warehouse and the same episode.
 - Generated files go to `outputs/` (git-ignored). The MuJoCo skill defaults to `~/Documents/mujoco`;

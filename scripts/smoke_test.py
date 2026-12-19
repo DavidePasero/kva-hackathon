@@ -4,6 +4,7 @@
     uv run python scripts/smoke_test.py --headless        # no window (CI, SSH)
 """
 import argparse
+import contextlib
 import platform
 import sys
 import time
@@ -13,11 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import mujoco  # noqa: E402
-import mujoco.viewer  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from sim.crazyflie import CAMERA, build, render_rgb  # noqa: E402
-from sim.viewer import ensure_viewer_runtime  # noqa: E402
+from sim.viewer import ensure_viewer_runtime, launch_passive  # noqa: E402
 
 OUT = ROOT / "outputs" / "smoke"
 
@@ -58,11 +58,11 @@ def main():
     if args.headless:
         return
 
-    try:
-        viewer = mujoco.viewer.launch_passive(model, data)
-    except Exception as e:
-        check("viewer opens", False, f"{e} (Linux without a display? use --headless)")
-    with viewer:
+    with contextlib.ExitStack() as stack:   # on exit: close the viewer and wait for its thread
+        try:
+            viewer = stack.enter_context(launch_passive(model, data))
+        except Exception as e:
+            check("viewer opens", False, f"{e} (Linux without a display? use --headless)")
         check("viewer opens", viewer.is_running(), "close the window to exit")
         t0 = time.monotonic()
         while viewer.is_running():

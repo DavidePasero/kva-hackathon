@@ -17,13 +17,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import mujoco  # noqa: E402
-import mujoco.viewer  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from envgen.warehouse import WarehouseConfig, generate, save  # noqa: E402
 from evaluation.label_views import decode, view_label  # noqa: E402
 from sim.crazyflie import CAMERA, HOVER_KEY, render_rgb  # noqa: E402
-from sim.viewer import ensure_viewer_runtime  # noqa: E402
+from sim.viewer import ensure_viewer_runtime, launch_passive  # noqa: E402
 
 READ_CHECK = (1280, 960, 0.30, 20)   # camera width, height, standoff m, labels sampled
 VIEWS = {"overview": (1280, 720), "top": (960, 720), "cf2_rgb": (640, 480), "track": (640, 480)}
@@ -70,7 +69,7 @@ def main():
     if args.headless:
         return
     # Static inspection: no flight controller yet, so physics is paused (drone held at the hover pose).
-    with mujoco.viewer.launch_passive(model, data) as viewer:
+    with launch_passive(model, data) as viewer:   # waits for the viewer thread on exit (Linux)
         viewer.cam.lookat[:] = model.stat.center
         viewer.cam.distance = model.stat.extent * 0.8
         viewer.cam.elevation, viewer.cam.azimuth = -30, 60
