@@ -5,7 +5,7 @@ from copy import deepcopy
 import mujoco
 import numpy as np
 
-from envgen.description import describe_layout
+from envgen.description import describe_csv, describe_layout, describe_markdown
 from envgen.warehouse import WarehouseConfig, generate, public_layout
 from sim.crazyflie import CAMERA, DRONE_BODY, HOVER_KEY, render_rgb
 from sim.prediction_bridge import planner_predictions  # backwards-compatible re-export
@@ -24,6 +24,8 @@ class WarehouseSession:
         wh = generate(seed, cfg)
         self._layout = public_layout(wh.semantic_map)
         self.description = describe_layout(self._layout)
+        self.markdown = describe_markdown(self._layout)
+        self.blocks_csv = describe_csv(self._layout)
         self._model = wh.spec.compile()
         self._data = mujoco.MjData(self._model)
         self._key = self._model.key(HOVER_KEY).id

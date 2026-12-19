@@ -28,7 +28,7 @@ import mujoco
 import numpy as np
 from PIL import Image
 
-from envgen.catalogue import department
+from envgen.catalogue import block_prefix_for_slot
 from envgen.geometry import WarehouseConfig, geometry
 from envgen.labels import LABEL_PX, SYMBOLOGY, make_sku, render_label
 from envgen.industrial import add_industrial_shell
@@ -79,16 +79,26 @@ def _geom(body, name, size, pos, rgba=None, material=None, quat=None, visual_onl
 
 
 # ---------------------------------------------------------------------------------------------
-def _add_labels(spec, rack, lrng, cfg, box, rack_y, used_skus, labels, images):
+def _add_labels(spec, rack, lrng, cfg, box, rack_y, used_skus, labels, images, aisles):
     """Put one label (same SKU) on each aisle-facing side of `box`. Mutates labels/images."""
-    # Dynamic profile reserves two digits for a public product family. Middle
-    # racks face two aisles. Assign each package to one of its visible aisles.
+    # Dynamic or custom-department profiles reserve two digits for a public product family.
+    # Middle racks face two aisles; assign each package to one of its visible aisles.
     prefix = ""
-    if cfg.dynamic:
+    if cfg.dynamic or cfg.aisle_departments is not None:
         faces = box["faces_aisles"]
-        aisle = faces[(box["bay"] + box["level"]) % len(faces)]["aisle"]
-        products = department(aisle)["products"]
-        prefix = tuple(products)[int(lrng.integers(len(products)))]
+        if len(faces) == 1:
+            aisle = faces[0]["aisle"]
+        elif cfg.product_layout == "blocks" and cfg.n_levels >= 2:
+            # Keep vertical shelf bands coherent per aisle instead of checkerboarding.
+            aisle = faces[0 if box["level"] < cfg.n_levels // 2 else 1]["aisle"]
+        else:
+            aisle = faces[(box["bay"] + box["level"]) % len(faces)]["aisle"]
+        aisle_info = aisles[aisle]
+        products = aisle_info["products"]
+        if cfg.product_layout == "blocks":
+            prefix = block_prefix_for_slot(aisle_info, box["bay"], box["level"], cfg.n_levels)
+        else:
+            prefix = tuple(products)[int(lrng.integers(len(products)))]
         box.update(product=products[prefix], department_aisle=aisle)
     while True:
         sku = prefix + make_sku(lrng)[len(prefix):]
@@ -228,7 +238,7 @@ def generate(seed: int, cfg: WarehouseConfig = WarehouseConfig()) -> Warehouse:
                                       "yaw": round(yaw, 6),
                                       "aabb": [round(aabb_w, 5), round(aabb_d, 5)],
                                       "faces_aisles": faces})
-                        _add_labels(spec, rack, lrng, c, boxes[-1], y, used_skus, labels, images)
+                        _add_labels(spec, rack, lrng, c, boxes[-1], y, used_skus, labels, images, aisles)
                         n += 1
                     cursor += aabb_w + rng.uniform(*c.box_gap)
 
@@ -319,12 +329,18 @@ def save(wh: Warehouse, out_dir: str | Path) -> dict[str, Path]:
              "layout": out / "layout.json", "contract": out / "training_contract.json"}
     paths["scene"].write_text(xml)
     paths["semantic_map"].write_text(json.dumps(wh.semantic_map, indent=1))
-    paths["layout"].write_text(json.dumps(public_layout(wh.semantic_map), indent=1))
+    layout = public_layout(wh.semantic_map)
+    paths["layout"].write_text(json.dumps(layout, indent=1))
     paths["contract"].write_text(json.dumps(training_contract(wh), indent=1))
-    if "navigation" in wh.semantic_map:
-        from envgen.description import describe_layout
+    if "navigation" in wh.semantic_map or any("products" in a for a in layout["aisles"]):
+        from envgen.description import describe_csv, describe_layout, describe_markdown
         paths["description"] = out / "layout_description.txt"
-        paths["description"].write_text(describe_layout(public_layout(wh.semantic_map)))
+        paths["description"].write_text(describe_layout(layout))
+        paths["markdown"] = out / "warehouse_info.md"
+        paths["markdown"].write_text(describe_markdown(layout))
+        if any("blocks" in a or "products" in a for a in layout["aisles"]):
+            paths["csv"] = out / "warehouse_blocks.csv"
+            paths["csv"].write_text(describe_csv(layout))
     return paths
 
 

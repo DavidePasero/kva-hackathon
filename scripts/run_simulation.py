@@ -4,6 +4,7 @@ A separate demo controller flies a scripted aisle route using MuJoCo's physical
 actuators. The predictive world model and MPC are still separate team modules.
 """
 import argparse
+import json
 from pathlib import Path
 import math
 import sys
@@ -14,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 import mujoco
 import numpy as np
 
+from envgen.catalogue import parse_aisles_arg
 from envgen.warehouse import WarehouseConfig, generate, public_layout
 from envgen.geometry import facility_config
 from sim.crazyflie import HOVER_KEY
@@ -33,16 +35,31 @@ def main():
     parser.add_argument("--levels", type=int, help="override shelf levels")
     parser.add_argument("--workers", type=int)
     parser.add_argument("--forklifts", type=int)
+    parser.add_argument("--aisles", type=str,
+                        help="comma-separated aisle departments, e.g. 'Kitchen,Bathroom' or 'Pharmacy:mask|gloves'")
+    parser.add_argument("--aisles-file", type=Path,
+                        help="JSON file defining per-aisle departments/products (defaults to aisles.json if present)")
     parser.add_argument("--seconds", type=float)
     parser.add_argument("--headless", action="store_true", help="run full physics without a window")
     args = parser.parse_args()
+    if args.aisles and args.aisles_file:
+        parser.error("use either --aisles or --aisles-file, not both")
     if args.seconds is not None and (not math.isfinite(args.seconds) or args.seconds <= 0):
         parser.error("--seconds must be finite and positive")
     if not args.headless:
         ensure_viewer_runtime()
+    default_aisles = ROOT / "aisles.json"
+    aisle_departments = None
+    if args.aisles:
+        aisle_departments = parse_aisles_arg(args.aisles)
+    elif args.aisles_file:
+        aisle_departments = tuple(json.loads(args.aisles_file.read_text()))
+    elif default_aisles.exists():
+        aisle_departments = tuple(json.loads(default_aisles.read_text()))
     overrides = {name: value for name, value in {
         "n_rows": args.rows, "n_bays": args.bays, "n_levels": args.levels,
         "n_workers": args.workers, "n_forklifts": args.forklifts,
+        "aisle_departments": aisle_departments,
     }.items() if value is not None}
     if args.compact:
         settings = dict(dynamic=True, realistic=True, showcase=True, n_levels=6,
@@ -63,6 +80,7 @@ def main():
     print(f"Facility: {x1-x0:.1f} × {y1-y0:.1f} m, "
           f"{len(wh.semantic_map['boxes'])} packages, {len(traffic.actors)} NPCs, "
           f"{model.ngeom} geoms, {model.nmat} materials", flush=True)
+    print("Aisles:", ", ".join(f"{a['id']+1}={a['name']}" for a in layout["aisles"]), flush=True)
     if not args.headless:
         run_live(model, data, traffic, layout, episode_seed, seconds=args.seconds)
         return

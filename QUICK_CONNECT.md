@@ -116,7 +116,8 @@ Use `sim.viewer.launch_passive` if displaying this same model/data.
 - Torque: current environment retains vendor moments ±1e-5 N·m; Alessandro's
   design proposes ×100 (±1e-3 N·m). Apply scaling explicitly in his FlightSim
   configuration, or agree on a shared opt-in parameter. Do not change global
-  defaults silently; demo gains assume the original gear.
+  defaults silently. The scripted demo reads the compiled moment gears and supports
+  either torque scale; the real controller must use the matching scale in its config.
 - LiDAR/IMU/noisy position fixes: the controller team owns these simulated sensor
   additions; not implemented in the current warehouse session. The session's
   qpos/qvel are for smoke tests, not the proposed noisy estimator.
