@@ -11,7 +11,7 @@ Left: 3D scene (ceiling and walls hidden). Overlays at the drone's altitude:
                      worst-case zone violet; lidar-tracked obstacles blue
   MPPI               green = lowest-cost rollout, white = planner reference, sphere = target
 Right: the same costmap as a 2D top-down map of the whole warehouse.
-Writes outputs/costmap_viz/<name>.mp4.
+Writes outputs/costmap_viz/<name>.mp4 (macOS) or <name>.webm (Linux).
 """
 import argparse
 import sys
@@ -250,9 +250,14 @@ def main():
     mode = "lidar only" if args.no_predictions else "world-model predictions"
     viz = Visualizer(sim, ctl, traffic, f"Costmap, seed {args.seed}, aisle {args.aisle} ({args.end}), {mode}")
     name = args.out or f"seed{args.seed}_aisle{args.aisle}_{args.end}_ep{args.episode}" + ("_lidar" if args.no_predictions else "")
-    out = ROOT / "outputs" / "costmap_viz" / f"{name}.mp4"
+    # macOS: H.264 MP4. OpenCV's Linux wheel has no H.264 encoder and VS Code can't play MPEG-4 Part 2,
+    # so Linux writes VP8 WebM (FFmpeg prints one harmless "tag ... not supported" line for it)
+    ext, codec = ("mp4", "avc1") if sys.platform == "darwin" else ("webm", "VP80")
+    out = ROOT / "outputs" / "costmap_viz" / f"{name}.{ext}"
     out.parent.mkdir(parents=True, exist_ok=True)
-    vw = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*"avc1"), FPS, (W, H))
+    vw = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*codec), FPS, (W, H))
+    if not vw.isOpened():
+        sys.exit(f"cannot open a video writer for {out}")
     every = round(1 / (FPS * sim.model.opt.timestep))
     done = until_arrived(1.0)
     ts, ps, vs, st, contacts, min_gap, n = [], [], [], [], set(), np.inf, 0
