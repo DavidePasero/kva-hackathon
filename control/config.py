@@ -1,0 +1,35 @@
+"""All tunable numbers of the flight controller in one place (spec: docs/superpowers/specs/...-design.md)."""
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ControllerConfig:
+    # caps
+    v_xy_max: float = 1.0
+    v_xy_escape: float = 1.5
+    v_z_max: float = 0.5
+    a_xy_max: float = 2.5
+    a_z_range: tuple = (-2.5, 2.0)
+    tilt_max_deg: float = 20.0
+    z_min: float = 0.3
+    z_top_clearance: float = 0.1
+    radius: float = 0.07
+    # mission
+    cruise_z: float = 1.0
+    cruise_speed: float = 0.6
+    fix_sigma: float = 0.05
+    arrive_pos: float = 0.10
+    arrive_vel: float = 0.2
+    arrive_yaw_deg: float = 10.0
+    # vehicle (Menagerie cf2 + torque scale)
+    dt: float = 0.002
+    mass: float = 0.027
+    g: float = 9.81
+    thrust_max: float = 0.35
+    torque_scale: float = 100.0
+    moment_gear: float = 1e-5
+    inertia: tuple = (2.3951e-5, 2.3951e-5, 3.2347e-5)
+    # attitude loop gains (N*m per rad, N*m per rad/s)
+    k_att: tuple = (3.5e-3, 3.5e-3, 1.2e-3)
+    k_rate: tuple = (5.2e-4, 5.2e-4, 3.5e-4)
+    yaw_rate_max: float = 1.5
