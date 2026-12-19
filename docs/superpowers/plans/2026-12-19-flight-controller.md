@@ -1,43 +1,47 @@
-# Flight Controller (MPC navigation + obstacle avoidance) Implementation Plan
+# Flight Controller (MPPI on a layered costmap) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A classical controller that flies the Crazyflie 2 to a requested aisle and to position+yaw targets, enforcing hard caps and avoiding racks, lidar-detected clutter and the world model's predicted NPC trajectories.
+**Goal:** A classical controller that flies the Crazyflie 2 to a requested aisle and to position+yaw targets, enforcing hard caps and avoiding racks, everything its lidar detects and the world model's predicted NPC trajectories — avoiding what it sees on its own, with predictions on top.
 
-**Architecture:** `sim/` gains a torque scale, IMU/position/lidar sensors and a small simulation loop (`FlightSim`, `run`). A new planning-side package `control/` (no `mujoco`, no ground truth) runs a KF estimator and a 500 Hz geometric attitude loop every physics step, plus a 50 Hz linear MPC (OSQP) whose keep-out half-planes come from rack boxes, lidar clutter and NPC prediction modes. An aisle planner over the public layout produces the MPC reference.
+**Architecture:** `sim/` gains a torque scale, IMU/position/lidar sensors and a small simulation loop (`FlightSim`, `run`). A new planning-side package `control/` (no `mujoco`, no ground truth) runs a KF estimator, a 500 Hz geometric attitude loop and a 500 Hz lidar safety brake every physics step, plus a 50 Hz MPPI controller (Nav2-style) that scores 1000 sampled 2 s rollouts against a layered 3D costmap (static racks, lidar obstacles, inflation) and a prediction layer (worst-case zones, hard and soft NN modes). An aisle planner over the public layout produces the reference.
 
-**Tech Stack:** Python 3.12, MuJoCo 4.2 (MjSpec), numpy, scipy (`sparse`, `csgraph`), `osqp==1.1.3`, pytest, uv.
+**Tech Stack:** Python 3.12, MuJoCo 4.2 (MjSpec), numpy, scipy (`ndimage`, `signal`, `sparse.csgraph`), pytest, uv. No new dependency.
 
-**Spec:** [docs/superpowers/specs/2026-12-19-flight-controller-design.md](../specs/2026-12-19-flight-controller-design.md)
+**Spec:** [docs/superpowers/specs/2026-12-19-flight-controller-design.md](../specs/2026-12-19-flight-controller-design.md) (revision 2)
 
 ## Global Constraints
 
-- Python + MuJoCo only; uv only (`uv add osqp==1.1.3`, never pip); exact pins in `pyproject.toml` + `uv.lock`.
+- Python + MuJoCo only; uv only, no new dependency (numpy + scipy are locked); never pip.
 - Runs on macOS arm64 and Linux; every test is headless (no viewer, no rendering).
 - `control/` never imports `mujoco` and never reads `semantic_map`; it may use `public_layout()` output only.
 - Vendored `assets/menagerie/...` stays untouched; model changes via `MjSpec` in `sim/`.
-- Randomness only via `np.random.default_rng(seed)` passed explicitly; same seed ⇒ identical flight.
-- Physics dt 0.002 s (500 Hz); MPC every 10th step (50 Hz), dt 0.05 s, N = 30.
-- Defaults (spec, `ControllerConfig`): v_xy ≤ 1.0 m/s (escape 1.5), v_z ≤ 0.5 m/s, |a_xy| ≤ 2.5 m/s²,
-  a_z ∈ [−2.5, 2.0] m/s², tilt ≤ 20°, z ∈ [0.3, bounds.z_max − 0.1], drone radius 0.07 m, clearance =
-  radius + 2σ_est, cruise z 1.0 m, cruise speed 0.6 m/s, prediction stale after 1.0 s, ε = 0.05,
-  growth margin r(t) = 0.1 + 0.2·t m, arrival 0.10 m / 0.2 m/s / 10°, torque scale 100, σ_fix 0.05 m.
+- Randomness only via `np.random.default_rng(seed)` passed explicitly (MPPI noise included); same seed ⇒ identical flight.
+- Physics dt 0.002 s (500 Hz); costmap + MPPI every 10th step (50 Hz); MPPI K = 1000, T = 40, dt 0.05 s.
+- Caps (spec): v_xy ≤ 1.0 m/s (escape 1.5), v_z ≤ 0.5 m/s, |a_xy| ≤ 2.5 m/s², a_z ∈ [−2.5, 2.0] m/s²,
+  tilt ≤ 20°, z ∈ [0.3, bounds.z_max − 0.1]. Drone radius 0.07 m; inscribed radius = radius + 2σ_est.
+- Costmap: voxel 0.1 m, costs in [0, 1], `LETHAL = 1.0`; inflation `0.99·exp(−10·(d − r_ins))` out to
+  0.55 m; lidar rolling window 6 m × 6 m; marks decay after 3 s.
+- Predictions: ε = 0.05 (hard set ≥ 95%), worst-case zone over the first 0.5 s at v_max_npc (human 2.0,
+  forklift 3.0 m/s), stale after 1.0 s ⇒ worst-case only, growth margin 0.1 + 0.2·t m.
+- Safety brake: cone ±30° around v, trigger distance v²/(2·2.5) + 0.15 m.
+- σ_fix 0.05 m; torque scale 100; cruise z 1.0 m, cruise speed 0.6 m/s; arrival 0.10 m / 0.2 m/s / 10°.
 - Viewer scripts call `ensure_viewer_runtime()` and use `sim.viewer.launch_passive`.
 - Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Run tests with `uv run pytest <path> -v`.
 
 ## Review Focus
 
-1. Position fixes drop out for ≥ 1 s (beacon loss) → KF keeps predicting, σ_est and the clearance
-   margin grow, no crash; test in Task 4.
-2. Search policy sends an unreachable target (inside an inflated rack, z = 2.5 m, outside bounds) →
-   target is clamped to the nearest feasible point and the drone arrives there instead of braking
-   forever; test in Task 8.
-3. Predictions with a stamp in the future, older than 1.0 s, NaN modes or probabilities not summing
-   to 1 → future stamps treated as now, stale dropped, NaN modes ignored, probs renormalised; test in Task 10.
-4. Lidar rays with no hit (−1) or hitting the floor/ceiling → never become clutter boxes; test in Task 9.
-5. `go_to_aisle` called while already inside an aisle (or inside the target aisle) → valid path
-   without crossing a rack; test in Task 7.
+1. Position fixes drop out for ≥ 1 s (beacon loss) → KF keeps predicting, σ_est and the inscribed
+   radius grow, no crash; test in Task 4.
+2. Search policy sends an unreachable target (inside a lethal voxel, z = 2.5 m, outside bounds) → target
+   is moved to the nearest free point and the drone arrives there instead of braking forever; test in Task 8.
+3. Predictions with a stamp in the future, older than 1.0 s, NaN modes or probabilities not summing to 1
+   → future stamps treated as now, stale ⇒ worst-case zone only (never dropped), NaN modes ignored,
+   probs renormalised; test in Task 10.
+4. Lidar rays with no hit (−1) or hitting the floor, and a person who walks away → no fake obstacles
+   and no trail: floor hits ignored, cleared rays and the 3 s decay remove old marks; test in Task 9.
+5. `go_to_aisle` called while already inside an aisle → valid path without crossing a rack; test in Task 8.
 
 ---
 
@@ -158,13 +162,13 @@ def test_contacts_detected():
 - Consumes: `ImuReading` (Task 2), `FlightSim`, `run` (Task 2).
 - Produces: `ControllerConfig` (frozen dataclass) with fields `v_xy_max=1.0, v_xy_escape=1.5, v_z_max=0.5,
   a_xy_max=2.5, a_z_range=(-2.5, 2.0), tilt_max_deg=20.0, z_min=0.3, z_top_clearance=0.1, radius=0.07,
-  cruise_z=1.0, cruise_speed=0.6, mpc_dt=0.05, mpc_n=30, fix_sigma=0.05, arrive_pos=0.10, arrive_vel=0.2,
-  arrive_yaw_deg=10.0, static_range=3.0`, plus: `mass=0.027`,
+  cruise_z=1.0, cruise_speed=0.6, fix_sigma=0.05, arrive_pos=0.10, arrive_vel=0.2,
+  arrive_yaw_deg=10.0`, plus: `mass=0.027`,
   `g=9.81`, `thrust_max=0.35`, `torque_scale=100.0`, `moment_gear=1e-5`, `inertia=(2.3951e-5, 2.3951e-5, 3.2347e-5)`,
-  `k_att=(...)`, `k_rate=(...)`, `yaw_rate_max=1.5` rad/s, MPC/KF weights added by later tasks).
+  `k_att=(...)`, `k_rate=(...)`, `yaw_rate_max=1.5` rad/s, costmap/MPPI/prediction/safety fields added by later tasks).
   `AttitudeController(cfg)` with `__call__(a_des: (3,), yaw_des: float, imu: ImuReading, dt: float) -> np.ndarray` (ctrl (4,) clipped to actuator ranges) and attribute `last_tilt` (rad, tilt of the commanded thrust vector after clipping).
 - Produces in `tests/flight_helpers.py`: `pd_accel(p, v, p_ref, kp=4.0, kd=3.0) -> (3,)` and
-  `class PdHoverController(cfg, target, use_true_state_from: FlightSim | None, kf=None)` exposing `step(t, imu, fix, scan) -> ctrl`, `status = "TEST"`, `last_solve_time = 0.0` (test-only; used until the MPC exists).
+  `class PdHoverController(cfg, target, use_true_state_from: FlightSim | None, kf=None)` exposing `step(t, imu, fix, scan) -> ctrl`, `status = "TEST"`, `last_solve_time = 0.0` (test-only; used until the MPPI controller exists).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -226,86 +230,150 @@ def test_fix_dropout_grows_uncertainty(): # Review Focus 1: no fixes for 1.0 s
 
 ---
 
-### Task 5: Linear MPC (OSQP) with hard caps and keep-out half-planes
+### Task 5: Costmap — static layer and inflation
 
 **Files:**
-- Modify: `pyproject.toml`, `uv.lock` via `uv add osqp==1.1.3`
-- Modify: `control/types.py` (add `HalfPlane`), `control/config.py` (MPC weights, `osqp_max_iter=4000`, `slack_weight_hard=1e4`, `slack_trigger=0.05`, `near_horizon_s=0.5`)
-- Create: `control/mpc.py`
-- Test: `tests/test_control_mpc.py` (pure numpy double integrator, no MuJoCo)
+- Create: `control/costmap.py`
+- Modify: `control/types.py` (add `Box`), `control/config.py` (add `voxel=0.1, window=6.0, k_infl=10.0, r_infl=0.55, decay_s=3.0`)
+- Test: `tests/test_control_costmap.py` (pure numpy; layout from `public_layout(generate(0).semantic_map)` and a hand-made one-rack layout)
 
 **Interfaces:**
-- Produces: `HalfPlane(n: (3,), d: float)` meaning nᵀp ≥ d.
-  `MpcResult(a: (3,), ok: bool, status: str, max_slack_near: float, positions: (N+1,3), solve_time_s: float)`.
-  `LinearMpc(cfg)` with `solve(x0: (6,), p_ref: (N+1,3), v_ref: (N+1,3), hard: list[list[HalfPlane]], soft: list[list[tuple[HalfPlane, float]]], v_max_xy: float, z_band: tuple[float, float], xy_bounds: tuple[tuple[float, float], tuple[float, float]]) -> MpcResult`
-  (`hard`/`soft` have length N+1, one list per step; soft tuples carry their slack weight).
+- Produces: `Box(lo: (3,), hi: (3,))` with `inflated(r: float) -> Box`, `contains(p: (...,3)) -> (...) bool`,
+  `distance(p: (...,3)) -> (...)` (0 inside).
+  `LETHAL = 1.0`; `cost_from_distance(d: np.ndarray, r_ins: float, k: float, r_infl: float) -> np.ndarray`
+  (1.0 where d ≤ r_ins; `0.99·exp(−k·(d − r_ins))` where r_ins < d ≤ r_infl; else 0).
+  `Costmap(layout: dict, cfg: ControllerConfig)`:
+  - `rack_boxes -> list[Box]` (x_range × center_y ± depth/2 × [0, height]);
+  - static distance field over the whole layout `bounds` at `voxel` resolution, computed once with
+    `scipy.ndimage.distance_transform_edt` (distance = EDT·voxel − voxel/2, floored at 0);
+  - `cost(points: (...,3), r_ins: float) -> (...)` — min distance over layers → `cost_from_distance`;
+    points outside the xy bounds or the altitude band [z_min, bounds.z_max − z_top_clearance] → LETHAL;
+  - `nearest_free(p: (3,), r_ins: float) -> (3,)` — the closest voxel centre with cost < 0.5, clamped into bounds and band.
+  (Tasks 9 adds the lidar layer to the same class; `cost` then takes the min over both distance fields.)
 
-- [ ] **Step 1: Write the failing tests** (helper `simulate(mpc, x0, target, steps, hard=..., soft=...)` integrates the double integrator with each first input, re-solving every 0.05 s)
+- [ ] **Step 1: Write the failing tests**
 
 ```python
-def test_reaches_target_within_caps():        # (0,0,1) -> (3,1,1)
-    assert np.linalg.norm(p_final - [3, 1, 1]) < 0.05
-    assert max_vxy <= 1.0 * 1.05 and max_vz <= 0.5 * 1.05 and max_axy <= 2.5 * 1.05
+def test_cost_from_distance_shape():
+    d = np.array([0.0, 0.17, 0.18, 0.55, 0.6])
+    c = cost_from_distance(d, r_ins=0.17, k=10.0, r_infl=0.55)
+    assert c[0] == c[1] == 1.0 and 0.9 < c[2] < 0.99 and 0.0 < c[3] < 0.03 and c[4] == 0.0
 
-def test_altitude_band_respected():           # target z = 0.0, band (0.3, 1.7)
-    assert min_z >= 0.3 - 1e-3
+def test_rack_is_lethal_and_aisle_centre_is_free(layout):
+    cm = Costmap(layout, ControllerConfig())
+    rack = cm.rack_boxes[0]; centre = (rack.lo + rack.hi) / 2
+    aisle_c = np.array([2.5, layout["aisles"][0]["center_y"], 1.0])
+    assert cm.cost(centre, 0.17) == LETHAL and cm.cost(aisle_c, 0.17) == 0.0
 
-def test_keep_out_half_plane_respected():     # start (0,1,1), target (3,0,1), hard plane y ≥ 0.6 (n=(0,1,0), d=0.6) at every step
-    assert np.all(traj[:, 1] >= 0.6 - 0.02) and abs(traj[-1, 0] - 3.0) < 0.05
+def test_cost_decays_away_from_rack_face(layout):   # samples 0.2, 0.3, 0.4 m from the face of rack 0 into aisle 0
+    assert c02 > c03 > c04 and c04 < 0.2
 
-def test_infeasible_is_reported():            # contradictory planes y ≥ 1 and −y ≥ 1 at k = 1..5
-    assert not res.ok and res.max_slack_near > 0.05
+def test_label_standoff_is_not_lethal(layout):       # 0.35 m from a rack face, r_ins 0.17
+    assert cm.cost(p_standoff, 0.17) < 0.5
 
-def test_soft_plane_bends_but_never_infeasible():  # start (0,0,1), target (3,0,1), soft plane y ≥ 0.5 with weight 1e3 at every step
-    assert all(r.ok for r in results) and np.mean(traj[:, 1]) > 0.0
+def test_outside_band_and_bounds_are_lethal(layout):
+    assert cm.cost(np.array([2.5, y_aisle, 2.5]), 0.17) == LETHAL and cm.cost(np.array([99, 0, 1]), 0.17) == LETHAL
 
-def test_solve_time_median_under_10ms():      # 50 consecutive solves, 6 planes per step
-    assert np.median(times) < 0.010
+def test_nearest_free_moves_out_of_a_rack(layout):
+    q = cm.nearest_free(centre_of_rack_1, 0.17)
+    assert cm.cost(q, 0.17) < 0.5 and np.linalg.norm(q - centre_of_rack_1) < 1.0
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_control_mpc.py -v` — Expected: FAIL (module missing).
-- [ ] **Step 3: Implement** `LinearMpc.solve` as one sparse QP per call (OSQP `setup` each tick because the constraint count varies, `warm_start` from the previous solution shifted by one step, `max_iter=cfg.osqp_max_iter`, `polish=False`, no time limit):
-  - variables: x_0..x_N (6 each), u_0..u_{N−1} (3 each), one slack per half-plane (≥ 0);
-  - equality: x_0 = x0, x_{k+1} = A x_k + B u_k (dt 0.05);
-  - cost: Σ (p−p_ref)ᵀQ_p(·) + (v−v_ref)ᵀQ_v(·) + uᵀRu + Δuᵀ R_d Δu, terminal ×10; linear slack cost (hard: `slack_weight_hard`, soft: the tuple weight);
-  - bounds: |v_x|, |v_y|, |v_x ± v_y|/√2 ≤ v_max_xy (octagon), |v_z| ≤ v_z_max, same octagon on a_xy with 2.5, a_z ∈ [−2.5, 2.0], z ∈ z_band, x/y ∈ xy_bounds;
-  - planes: nᵀp_k + s ≥ d.
-  `ok` = OSQP status solved (or solved inaccurate) and max hard slack over steps with k·dt ≤ `near_horizon_s` ≤ `slack_trigger`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_control_mpc.py -v` — Expected: 6 PASS.
-- [ ] **Step 5: Commit** `git add pyproject.toml uv.lock control tests/test_control_mpc.py && git commit -m "control: linear MPC with OSQP, hard caps and keep-out half-planes"`.
+- [ ] **Step 2: Run** `uv run pytest tests/test_control_costmap.py -v` — Expected: FAIL (module missing).
+- [ ] **Step 3: Implement** per the Interfaces block (lookup = integer voxel index with clipping; vectorised over any leading shape).
+- [ ] **Step 4: Run** `uv run pytest tests/test_control_costmap.py -v` — Expected: 6 PASS.
+- [ ] **Step 5: Commit** `git commit -m "control: Nav2-style costmap, static layer and inflation"`.
 
 ---
 
-### Task 6: FlightController core (targets, status, braking)
+### Task 6: MPPI core
+
+**Files:**
+- Create: `control/mppi.py`
+- Modify: `control/config.py` (add `mppi_k=1000, mppi_t=40, mppi_dt=0.05, mppi_sigma=(0.8, 0.8, 0.4), mppi_lambda=1.0, sg_window=9, sg_order=3, w_path=10.0, w_goal=30.0, w_cost=50.0, w_effort=0.1, w_smooth=0.5`)
+- Test: `tests/test_control_mppi.py` (pure numpy double integrator; scene functions built in the test)
+
+**Interfaces:**
+- Produces: `SceneFn = Callable[[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]` — called with
+  rollout positions `(K, T, 3)` and absolute step times `(T,)`, returns `(cost (K,), rejected (K,) bool)`.
+  `MppiResult(a: (3,), ok: bool, best: (T+1, 3), n_rejected: int, solve_time_s: float)`.
+  `Mppi(cfg, rng: np.random.Generator)` with `solve(x0: (6,), p_ref: (T+1, 3), t0: float, scene: SceneFn, v_max_xy: float) -> MppiResult`
+  and `reset() -> None` (zero mean).
+- Algorithm (one iteration per call):
+  1. mean `U` (T,3) = previous mean shifted one step (last row repeated);
+  2. samples `u = U + rng.normal(0, mppi_sigma, (K, T, 3))`; clip xy acceleration to the 2.5 m/s² octagon
+     (|a_x|, |a_y|, |a_x ± a_y|/√2 ≤ 2.5 — project by scaling) and a_z to [−2.5, 2.0];
+  3. roll out the double integrator from x0 with dt; clip velocities to the speed octagon (v_max_xy) and
+     |v_z| ≤ v_z_max after each step;
+  4. cost = w_path·Σ‖p_t − p_ref_t‖² + w_goal·‖p_T − p_ref_T‖² + w_effort·Σ‖u‖² + w_smooth·Σ‖Δu‖² + w_cost·scene_cost;
+     rejected samples get cost = +inf;
+  5. if all rejected: `ok=False`, `a=0`, mean reset to zeros; else weights `exp(−(c − c_min)/λ)` normalised,
+     `U = Σ w·u`, then `scipy.signal.savgol_filter(U, sg_window, sg_order, axis=0)`, re-clipped;
+  6. `a = U[0]`; `best` = rollout of the lowest-cost sample.
+
+- [ ] **Step 1: Write the failing tests** (helper `simulate(mppi, x0, target, seconds, scene)` integrates the double integrator with each `a`, calling `solve` every 0.05 s with a straight-line reference to `target`)
+
+```python
+def test_reaches_target_within_caps():          # (0,0,1) -> (3,1,1), empty scene
+    assert np.linalg.norm(p_final - [3, 1, 1]) < 0.10
+    assert max_vxy <= 1.0 * 1.05 and max_vz <= 0.5 * 1.05 and max_axy <= 2.5 * 1.05
+
+def test_lethal_block_is_never_entered():       # scene rejects any rollout point inside Box([1.2,-0.4,0],[1.8,0.4,2]); target (3,0,1)
+    assert not np.any(block.contains(traj)) and np.linalg.norm(traj[-1] - [3, 0, 1]) < 0.15
+
+def test_soft_cost_keeps_distance():            # soft cost exp(-10·d) around the same block (no rejection) vs zero weight
+    assert min_dist_with_cost > min_dist_without_cost + 0.05
+
+def test_all_rejected_reports_not_ok():          # scene rejects everything
+    assert not res.ok and np.all(res.a == 0) and np.all(np.isfinite(res.best))
+
+def test_same_seed_same_result():
+    assert np.array_equal(run_with(seed=1), run_with(seed=1))
+
+def test_iteration_time_p95_under_10ms():         # 100 solves with a voxel-lookup scene like the costmap's
+    assert np.percentile(times, 95) < 0.010
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_control_mppi.py -v` — Expected: FAIL (module missing).
+- [ ] **Step 3: Implement** per the Interfaces block (float32 arrays; vectorised over K).
+- [ ] **Step 4: Run** `uv run pytest tests/test_control_mppi.py -v` — Expected: 6 PASS.
+- [ ] **Step 5: Commit** `git commit -m "control: MPPI controller with clipped caps and lethal rejection"`.
+
+---
+
+### Task 7: FlightController core (targets, status, braking)
 
 **Files:**
 - Create: `control/controller.py`
-- Modify: `control/types.py` (add `Status`), `CLAUDE.md` (module table row: `control/` | flight control: estimator, attitude, MPC, aisle planner | **no** | **no**)
+- Modify: `control/types.py` (add `Status`), `CLAUDE.md` (module table row: `control/` | flight control: estimator, attitude, costmap, MPPI, safety, aisle planner | **no** | **no**)
 - Test: `tests/test_control_controller.py`
 
 **Interfaces:**
-- Consumes: `PositionKF`, `AttitudeController`, `LinearMpc`, `ControllerConfig`, sim loop.
+- Consumes: `PositionKF`, `AttitudeController`, `Costmap`, `Mppi`, `ControllerConfig`, sim loop.
 - Produces: `Status(str, Enum)`: `IDLE, TRANSIT, TRACKING, ARRIVED, ESCAPING, BRAKING`.
-  `FlightController(layout: dict, cfg: ControllerConfig = ControllerConfig())` with
+  `FlightController(layout: dict, cfg: ControllerConfig = ControllerConfig(), seed: int = 0)` with
   `set_target(pos: (3,), yaw: float) -> None`, `step(t, imu, fix, scan) -> np.ndarray`, `status`,
-  `last_solve_time`, `last_result: MpcResult | None`, `margin -> float` (radius + 2·kf.sigma_pos).
-  Behaviour: until the KF is initialised, output hover thrust with zero moments; IDLE holds the first
-  estimated position; `set_target` replaces the reference with a straight line sampled at cruise speed
-  (callable at any rate) → TRACKING → ARRIVED within the arrival tolerances; MPC every 10th `step`;
-  if `not result.ok` → BRAKING (a_des = −k·v clipped, reference = current position) and retry each tick.
-  (`layout` is stored for Tasks 7–11; z_band and xy_bounds come from `layout["bounds"]`.)
+  `last_solve_time`, `last_result: MppiResult | None`, `r_ins -> float` (radius + 2·kf.sigma_pos).
+  Behaviour: until the KF is initialised, hover thrust with zero moments; IDLE holds the first estimated
+  position; `set_target` replaces the reference with a straight line sampled at cruise speed (callable at
+  any rate) → TRACKING → ARRIVED within the arrival tolerances; every 10th step the scene function is
+  `costmap.cost(points, r_ins)` with `rejected = any(cost ≥ LETHAL)` per sample; MPPI result not ok →
+  BRAKING (a_des = −k·v clipped, reference = current position), retried each tick.
 
-- [ ] **Step 1: Write the failing tests** (empty scene layout fixture: `{"bounds": {"x": [-3, 3], "y": [-3, 3], "z": [0, 1.8]}, "racks": [], "aisles": []}`)
+- [ ] **Step 1: Write the failing tests** (empty layout `{"bounds": {"x": [-3, 3], "y": [-3, 3], "z": [0, 1.8]}, "racks": [], "aisles": []}`)
 
 ```python
-def test_set_target_arrives_within_caps():    # from (0,0,1) to (2,1,1.2), yaw 0, σ 0.05, 12 s
+def test_set_target_arrives_within_caps():      # (0,0,1) -> (2,1,1.2), yaw 0, σ 0.05, 12 s
     assert log.status[-1] == Status.ARRIVED and np.linalg.norm(log.pos[-1] - [2, 1, 1.2]) < 0.10
     assert np.max(np.linalg.norm(log.vel[:, :2], axis=1)) <= 1.05 and not log.contacts
 
-def test_hover_rms_full_controller():         # criterion 1: IDLE hover, σ 0.05, 10 s
+def test_hover_rms_full_controller():           # criterion 1: IDLE, σ 0.05, 10 s
     assert rms_error <= 0.10
 
-def test_same_seed_same_flight():             # criterion 6
+def test_boxed_in_brakes():                     # layout with racks on all four sides 0.2 m away -> BRAKING, no NaN in ctrl
+    assert Status.BRAKING in log.status and np.all(np.isfinite(ctrls))
+
+def test_same_seed_same_flight():               # criterion 6
     assert np.array_equal(run_once(seed=5).pos, run_once(seed=5).pos)
 
 def test_control_package_has_no_mujoco_or_ground_truth():   # criterion 7
@@ -314,149 +382,124 @@ def test_control_package_has_no_mujoco_or_ground_truth():   # criterion 7
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_control_controller.py -v` — Expected: FAIL (module missing).
-- [ ] **Step 3: Implement** `FlightController` per the Interfaces block (no obstacles yet: `hard`/`soft` empty lists).
-- [ ] **Step 4: Run** `uv run pytest tests/ -v` — Expected: all PASS.
-- [ ] **Step 5: Commit** `git commit -m "control: FlightController with set_target, status and braking"`.
-
----
-
-### Task 7: Rack keep-outs and the aisle planner
-
-**Files:**
-- Create: `control/obstacles.py`, `control/planner.py`
-- Modify: `control/types.py` (add `Box`)
-- Test: `tests/test_control_planner.py` (pure numpy; layout from `public_layout(generate(0).semantic_map)`)
-
-**Interfaces:**
-- Produces: `Box(lo: (3,), hi: (3,))` with `inflated(r: float) -> Box`, `contains(p) -> bool`.
-  `rack_boxes(layout) -> list[Box]` (x_range × center_y ± depth/2 × [0, height]).
-  `half_plane_outside(box: Box, ref: (3,)) -> HalfPlane` — of the box's 6 faces pick the one whose
-  outward normal gives the largest signed distance nᵀref − face offset (works when ref is inside too).
-  `AislePlanner(layout, cfg)` with `aisle_goal(aisle_id: int, end: str, from_pos: (3,)) -> tuple[np.ndarray, float]`
-  (`end` ∈ {"near", "far"}; entrance node 0.5 m beyond the rack ends at aisle centre y and cruise z;
-  yaw faces down the aisle), `plan(start: (3,), goal: (3,), aisle_cost: dict[int, float] | None = None) -> np.ndarray (M,3)`,
-  `aisle_of(p: (3,)) -> int | None`.
-  `Reference(path: (M,3), speed: float)` with `window(p_now: (3,), n: int, dt: float) -> tuple[p_ref (n+1,3), v_ref (n+1,3), done: bool]`
-  (progress = monotonic projection of p_now onto the path; reference advances at `speed`, holds the end).
-- Planner graph: nodes = both entrance nodes of every aisle; edges = aisle (west↔east entrance of the same aisle,
-  cost = length × (1 + aisle_cost.get(id, 0))) and corridor (consecutive west entrances, consecutive east
-  entrances); start/goal connect to every node whose 2D segment doesn't cross an inflated rack footprint;
-  `scipy.sparse.csgraph.dijkstra`.
-
-- [ ] **Step 1: Write the failing tests**
-
-```python
-def test_rack_boxes_match_layout(layout):     assert len(rack_boxes(layout)) == len(layout["racks"])
-def test_face_rule_picks_nearest_outside():   # box [0,1]^3, ref (1.5, 0.5, 0.5) -> n = (1,0,0), d = 1
-def test_path_from_start_to_far_end_of_aisle_1_never_crosses_a_rack(layout):
-    assert not any(segment_hits(a, b, inflated_racks) for a, b in zip(path[:-1], path[1:]))
-def test_go_to_aisle_from_inside_an_aisle(layout):   # Review Focus 5: start mid-aisle 0, goal aisle 1 far end
-    assert path_valid and np.allclose(path[-1], goal)
-def test_reference_holds_at_end():            # p_now at the path end -> done and v_ref ≈ 0
-def test_aisle_cost_reroutes(layout):         # cost on aisle 0 makes the path avoid aisle 0
-```
-
-- [ ] **Step 2: Run** `uv run pytest tests/test_control_planner.py -v` — Expected: FAIL.
 - [ ] **Step 3: Implement** per the Interfaces block.
-- [ ] **Step 4: Run** `uv run pytest tests/test_control_planner.py -v` — Expected: 6 PASS.
-- [ ] **Step 5: Commit** `git commit -m "control: rack keep-outs, face rule and aisle planner"`.
+- [ ] **Step 4: Run** `uv run pytest tests/ -v` — Expected: all PASS.
+- [ ] **Step 5: Commit** `git commit -m "control: FlightController with MPPI, status and braking"`.
 
 ---
 
-### Task 8: go_to_aisle in the warehouse + demo script
+### Task 8: Aisle planner, go_to_aisle and the demo script
 
 **Files:**
-- Modify: `control/controller.py` (`go_to_aisle`, rack half-planes, target clamping, yaw along travel)
-- Create: `scripts/fly_to_aisle.py`
-- Modify: `CLAUDE.md` Commands (`uv run python scripts/fly_to_aisle.py --seed N --aisle A [--end far] [--headless]`)
-- Test: `tests/test_flight_warehouse.py`
+- Create: `control/planner.py`, `scripts/fly_to_aisle.py`
+- Modify: `control/controller.py` (`go_to_aisle`, target clamping, yaw along travel), `CLAUDE.md` Commands (`uv run python scripts/fly_to_aisle.py --seed N --aisle A [--end far] [--headless]`)
+- Test: `tests/test_control_planner.py` (pure numpy), `tests/test_flight_warehouse.py` (MuJoCo)
 
 **Interfaces:**
-- Consumes: `AislePlanner`, `Reference`, `rack_boxes`, `half_plane_outside` (Task 7); `FlightSim`, `run` (Task 2); `generate`, `public_layout` (envgen).
-- Produces: `FlightController.go_to_aisle(aisle_id: int, end: str = "near") -> None` → TRANSIT → ARRIVED.
-  Each MPC tick: static boxes (racks now; clutter from Task 9) inflated by `margin`, kept if within
-  `static_range` = 3 m of the drone; one half-plane per box per step
-  from `half_plane_outside(box, ref)` with ref = previous solution's p_k (current p on the first solve).
-  `set_target` clamps the target into z_band/xy bounds and out of inflated racks (nearest outside point).
-  Yaw: along the direction of travel in TRANSIT, the aisle yaw at an aisle goal, the given yaw in TRACKING.
-  Script: `--seed --aisle --end --headless --noise-sigma --duration`; prints status changes, solve-time
-  median/p95, min clearance to racks, contacts; exit code 1 on contact or if not ARRIVED.
+- Consumes: `Costmap.rack_boxes`, `Costmap.nearest_free` (Task 5); `FlightSim`, `run` (Task 2); `generate`, `public_layout` (envgen); `add_lidar` (Task 2).
+- Produces: `AislePlanner(layout, cfg)` with `aisle_goal(aisle_id: int, end: str, from_pos: (3,)) -> tuple[np.ndarray, float]`
+  (`end` ∈ {"near", "far"}; entrance node 0.5 m beyond the rack ends at aisle centre y and cruise z; yaw faces down the aisle),
+  `plan(start: (3,), goal: (3,), aisle_cost: dict[int, float] | None = None) -> np.ndarray (M,3)`, `aisle_of(p: (3,)) -> int | None`.
+  Graph: both entrance nodes of every aisle; aisle edges (cost = length × (1 + aisle_cost.get(id, 0))) and corridor
+  edges between consecutive west / consecutive east entrances; start and goal connect to every node in 2D line of
+  sight of the racks inflated by the drone radius; `scipy.sparse.csgraph.dijkstra`.
+  `Reference(path: (M,3), speed: float)` with `window(p_now: (3,), n: int, dt: float) -> tuple[np.ndarray (n+1,3), bool]`
+  (monotonic projection of p_now onto the path; reference advances at `speed`, holds the end; bool = done).
+  `FlightController.go_to_aisle(aisle_id: int, end: str = "near") -> None` → TRANSIT → ARRIVED.
+  `set_target` moves a target with cost ≥ 0.5 to `costmap.nearest_free`. Yaw: travel direction in TRANSIT, aisle yaw at
+  an aisle goal, the given yaw in TRACKING. Script: `--seed --aisle --end --headless --noise-sigma --duration`; prints
+  status changes, MPPI time median/p95, min clearance to racks, contacts; exits 1 on contact or if not ARRIVED.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```python
+# tests/test_control_planner.py
+def test_path_to_far_end_of_aisle_1_never_crosses_a_rack(layout):
+    assert not any(segment_hits(a, b, inflated_racks) for a, b in zip(path[:-1], path[1:]))
+def test_go_to_aisle_from_inside_an_aisle(layout):    # Review Focus 5: start mid aisle 0, goal far end of aisle 1
+    assert path_valid and np.allclose(path[-1], goal)
+def test_aisle_cost_reroutes(layout):                 # aisle_cost {0: 10.0} -> path avoids aisle 0
+def test_reference_holds_at_end():                    # p_now at the end -> done and the window is constant
+
+# tests/test_flight_warehouse.py
 def test_criterion_2_start_to_far_end_of_aisle_1():   # seed 0, σ 0.05, 40 s cap
     assert log.status[-1] == Status.ARRIVED and not log.contacts
     assert np.max(np.linalg.norm(log.vel[:, :2], axis=1)) <= 1.05 and log.pos[:, 2].min() >= 0.3 - 0.05
-
-def test_unreachable_target_is_clamped():              # Review Focus 2: target inside rack 1 at z = 2.5
-    assert status == Status.ARRIVED and not contacts and final_z <= layout_zmax - 0.1 + 0.05
-
+def test_criterion_9_label_standoff():                # set_target 0.35 m from rack 1's face in aisle 0, yaw facing it
+    assert status == Status.ARRIVED and not contacts and abs(dist_to_face - 0.35) < 0.10
+def test_unreachable_target_is_moved():               # Review Focus 2: target inside rack 1 at z = 2.5
+    assert status == Status.ARRIVED and not contacts
 def test_demo_script_headless_exits_zero():
     assert subprocess.run([sys.executable, "scripts/fly_to_aisle.py", "--seed", "0", "--aisle", "1",
                            "--end", "far", "--headless"], capture_output=True).returncode == 0
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_flight_warehouse.py -v` — Expected: FAIL.
-- [ ] **Step 3: Implement** per the Interfaces block; the scene is `wh = generate(seed)`, `add_lidar(wh.spec)` (lidar unused until Task 9), `FlightSim(wh.spec, seed)`, controller from `public_layout(wh.semantic_map)`.
-- [ ] **Step 4: Run** `uv run pytest tests/ -v` — Expected: all PASS. Then run the script once and note the printed solve-time p95 (criterion 5: < 10 ms).
-- [ ] **Step 5: Commit** `git commit -m "control: go_to_aisle through the warehouse + fly_to_aisle demo"`.
+- [ ] **Step 2: Run** `uv run pytest tests/test_control_planner.py tests/test_flight_warehouse.py -v` — Expected: FAIL.
+- [ ] **Step 3: Implement** per the Interfaces block; scene = `wh = generate(seed)`, `add_lidar(wh.spec)` (unused until Task 9), `FlightSim(wh.spec, seed)`, controller from `public_layout(wh.semantic_map)`. If criterion 9 fails because the rack inflation outweighs the target, lower `w_cost` or `k_infl` for that test's config and note the chosen default in `ControllerConfig`.
+- [ ] **Step 4: Run** `uv run pytest tests/ -v` — Expected: all PASS. Run the script once and note MPPI p95 (criterion 5: < 10 ms).
+- [ ] **Step 5: Commit** `git commit -m "control: aisle planner, go_to_aisle and fly_to_aisle demo"`.
 
 ---
 
-### Task 9: Lidar clutter map
+### Task 9: Lidar obstacle layer
 
 **Files:**
-- Modify: `control/obstacles.py` (`ClutterMap`), `control/controller.py` (feed scans, add clutter boxes)
-- Create: `sim/fixtures.py` (`add_static_box(spec, name, center, size)`)
-- Test: `tests/test_control_clutter.py`
+- Modify: `control/costmap.py` (`update_lidar`, rolling window), `control/controller.py` (feed every scan)
+- Create: `sim/fixtures.py` (`add_static_box(spec, name: str, center: (3,), size: (3,)) -> None`)
+- Test: `tests/test_control_lidar_layer.py`
 
 **Interfaces:**
-- Produces: `ClutterMap(cfg, z_max: float)` (z_max = layout bounds z max) with `update(scan: LidarScan, p: (3,), quat: (4,), t: float, known: list[Box]) -> None`
-  and `boxes(t: float) -> list[Box]`. Hits → world points; dropped if range == −1, z < 0.05 (floor),
-  z > bounds z_max, or inside any `known` box (racks inflated by 0.05, NPC current footprints);
-  remaining points clustered (points within 0.25 m join a cluster); each cluster → Box of its extent with
-  lo.z = 0 (rests on the floor); a cluster unseen for 5 s is forgotten.
+- Produces: `Costmap.update_lidar(scan: LidarScan, p: (3,), quat: (4,), t: float) -> None` — rolling window
+  `window × window` m around p over the altitude band; for each ray: voxels from p up to (but not including)
+  the hit voxel are cleared, the hit voxel is marked with time t (`range == −1`: clear up to `max_range=4.0`);
+  hits with z < 0.05 or z above bounds are not marked; marks older than `decay_s` expire; then the window's
+  distance field is recomputed (EDT) and `cost` uses min(static, lidar). Nothing is discarded by class —
+  people and boxes are both obstacles.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```python
-def test_no_hit_and_floor_rays_make_no_clutter():   # Review Focus 4: all ranges −1 except down ray hitting floor
-    assert clutter.boxes(t) == []
-def test_rack_hits_are_ignored():                    # rays hitting a known rack box -> no clutter
-def test_cluster_becomes_box_and_is_forgotten():     # 5 hits on a 0.3 m box at (2, 0, 0.5); boxes after 6 s unseen == []
-def test_criterion_3_static_box_in_aisle_avoided():  # warehouse seed 0, add_static_box 0.3 m cube mid aisle 1 at
-    assert log.status[-1] == Status.ARRIVED and not log.contacts   # the drone's cruise height
+def test_no_hit_and_floor_rays_mark_nothing():     # Review Focus 4: all −1 except the down ray hitting the floor
+    assert lidar_lethal_count(cm) == 0
+def test_hit_marks_lethal_and_inflates():          # one ray hits at 1.0 m ahead -> that point lethal, 0.3 m before it costly
+    assert cm.cost(hit, 0.17) == LETHAL and 0 < cm.cost(hit - [0.3, 0, 0], 0.17) < 1
+def test_walking_person_leaves_no_trail():         # Review Focus 4: hits move 0.5 m per scan; old positions cleared by rays or decayed after 3 s
+    assert cm.cost(first_hit, 0.17) < 0.5
+def test_criterion_3_static_box_in_aisle_avoided(): # seed 0, add_static_box 0.3 m cube mid aisle 1 at cruise height, go_to_aisle(1, "far")
+    assert log.status[-1] == Status.ARRIVED and not log.contacts
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_control_clutter.py -v` — Expected: FAIL.
-- [ ] **Step 3: Implement** per the Interfaces block; controller updates the map on every scan and adds its boxes (inflated by `margin`) to the static keep-outs.
-- [ ] **Step 4: Run** `uv run pytest tests/ -v` — Expected: all PASS.
-- [ ] **Step 5: Commit** `git commit -m "control: lidar clutter map as static keep-outs"`.
+- [ ] **Step 2: Run** `uv run pytest tests/test_control_lidar_layer.py -v` — Expected: FAIL.
+- [ ] **Step 3: Implement** per the Interfaces block (ray voxels by sampling each ray every voxel/2).
+- [ ] **Step 4: Run** `uv run pytest tests/ -v` — Expected: all PASS; MPPI + costmap p95 still < 10 ms in the demo script.
+- [ ] **Step 5: Commit** `git commit -m "control: lidar obstacle layer with ray clearing and decay"`.
 
 ---
 
-### Task 10: NPC predictions as risk-aware keep-outs
+### Task 10: NN prediction layer with worst-case zones
 
 **Files:**
-- Modify: `control/types.py` (`NpcPrediction`, `predictions_from_world_model`), `control/obstacles.py`, `control/controller.py` (`update_predictions`), `control/config.py` (`eps=0.05`, `soft_weight=1e3`, `growth=(0.1, 0.2)`, `stale_s=1.0`)
+- Create: `control/predictions.py`
+- Modify: `control/types.py` (`NpcPrediction`, `predictions_from_world_model`), `control/config.py` (`eps=0.05, v_max_npc={"human": 2.0, "forklift": 3.0}, worst_horizon=0.5, stale_s=1.0, growth=(0.1, 0.2), w_soft=20.0`), `control/controller.py` (`update_predictions`, scene = costmap + prediction layer)
 - Modify: `sim/fixtures.py` (`ScriptedNpc`, `add_npc`, `update_npcs`, `synthetic_prediction`)
 - Test: `tests/test_control_predictions.py`
 
 **Interfaces:**
-- Produces: `NpcPrediction(npc_id: str, npc_type: str, stamp: float, dims: (3,), trajectories: (K, T, 6), probs: (K,), dt: float = 0.1)`.
-  `predictions_from_world_model(traj: (1,N,K,50,6), probs: (1,N,K), npc_ids, npc_types, dims: (N,3), stamp: float) -> list[NpcPrediction]`.
-  `select_modes(probs: (K,), eps: float) -> tuple[list[int], list[int]]` (hard = smallest top set with Σ ≥ 1 − eps; rest soft; NaN modes dropped, probs renormalised).
-  `mode_boxes(pred, mode: int, t_now: float, step_times: (N+1,), cfg, margin: float) -> list[Box]` —
-  lookup time `max(t_now − stamp, 0) + step_time` (future stamps treated as now), linear interpolation of
-  the 10 Hz samples (hold the last), oriented footprint (humans: square of side max(dims[:2])) → AABB,
-  z ∈ [0, height + lift_height], inflated by `margin + 0.1 + 0.2·step_time`; returns [] if `t_now − stamp > stale_s`.
-  `FlightController.update_predictions(preds: list[NpcPrediction]) -> None`; hard boxes → hard planes,
-  soft boxes → soft planes with weight `soft_weight · prob`.
-  Fixtures: `ScriptedNpc(name, dims, waypoints: (M,2), speed, t0)` with `pos(t)`, `vel(t)`, `yaw(t)`;
+- Produces: `NpcPrediction(npc_id: str, npc_type: str, stamp: float, last_obs: (3,) x,y,yaw, dims: (3,), trajectories: (K, T, 6), probs: (K,), dt: float = 0.1)`.
+  `predictions_from_world_model(traj: (1,N,K,50,6), probs: (1,N,K), npc_ids, npc_types, last_obs: (N,3), dims: (N,3), stamp: float) -> list[NpcPrediction]`.
+  `select_modes(probs: (K,), eps: float) -> tuple[list[int], list[int]]` (hard = smallest top set with Σ ≥ 1 − eps, rest soft; NaN modes dropped, probs renormalised).
+  `PredictionLayer(cfg)` with `update(preds: list[NpcPrediction]) -> None` (keeps the latest per `npc_id`, never forgets an id)
+  and `evaluate(points: (K,T,3), times: (T,), t_now: float, r_ins: float) -> tuple[cost (K,), rejected (K,)]`:
+  - footprint box of an NPC state = oriented rectangle (humans: square of side max(dims[:2])) → AABB, z ∈ [0, height + lift_height];
+  - **worst-case zone** (rejects): box at `last_obs` inflated by `r_ins + v_max_npc[type]·(t − stamp)` for step times within
+    `worst_horizon` of t_now — or for all step times if `t_now − stamp > stale_s`;
+  - **hard modes** (rejects, skipped when stale): mode state at `max(t_now − stamp, 0) + (t − t_now)` by linear interpolation of
+    the 10 Hz samples (hold the last), box inflated by `r_ins + 0.1 + 0.2·(t − t_now)`;
+  - **soft modes** (cost, skipped when stale): `prob · 0.99·exp(−k_infl · box.distance(p))` summed over steps, × `w_soft`.
+  `PredictionLayer.hard_boxes(times, t_now, r_ins) -> list[list[Box]]` (per step; for escape logic in Task 12).
+  Fixtures: `ScriptedNpc(name, npc_type, dims, waypoints: (M,2), speed, t0)` with `pos(t)`, `vel(t)`, `yaw(t)`;
   `add_npc(spec, npc)` (mocap body + box geom of `dims`); `update_npcs(model, data, npcs, t)`;
-  `synthetic_prediction(npc, t_obs, probs=(0.65, 0.32, 0.03)) -> NpcPrediction` (modes: continue
-  along the script, stop, turn back; K = 3, T = 50).
+  `synthetic_prediction(npc, t_obs, probs=(0.65, 0.32, 0.03)) -> NpcPrediction` (modes: continue, stop, turn back; K = 3, T = 50).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -464,53 +507,80 @@ def test_criterion_3_static_box_in_aisle_avoided():  # warehouse seed 0, add_sta
 def test_select_modes():
     assert select_modes(np.array([0.65, 0.32, 0.03]), 0.05) == ([0, 1], [2])
     assert select_modes(np.array([0.6, 0.3, 0.1]), 0.05) == ([0, 1, 2], [])
-def test_bad_probabilities_are_cleaned():             # Review Focus 3: [nan, 2, 2] -> hard [1, 2] (renormalised 0.5/0.5)
-def test_stale_and_future_stamps():                   # Review Focus 3
-    assert mode_boxes(pred_stamped(t_now - 1.5), 0, t_now, ts, cfg, 0.2) == []
-    assert np.allclose(mode_boxes(pred_stamped(t_now + 0.3), ...)[0].lo, mode_boxes(pred_stamped(t_now), ...)[0].lo)
-def test_box_grows_with_horizon():                    # hi − lo at step N exceeds step 0 by 2 × 0.2 × 1.5 = 0.6 m per axis
-def test_adapter_from_world_model_tensors():          # shapes (1,2,5,50,6), (1,2,5) -> 2 predictions, K = 5
-def test_criterion_4_crossing_npc():                  # human crosses the west corridor while the drone transits; predictions at 10 Hz
+def test_bad_probabilities_are_cleaned():          # Review Focus 3: [nan, 2, 2] -> hard [1, 2]
+def test_stale_prediction_becomes_worst_case():     # Review Focus 3: stamp t_now − 1.5 s -> modes ignored, worst-case box spans the whole horizon
+def test_future_stamp_treated_as_now():             # stamp t_now + 0.3 gives the same boxes as stamp t_now
+def test_worst_case_zone_grows_at_npc_speed():       # human: box half-width at +0.5 s = base + r_ins + 1.0 m
+def test_adapter_from_world_model_tensors():         # shapes (1,2,5,50,6), (1,2,5) -> 2 predictions with K = 5
+def test_criterion_4_crossing_npc():                 # human crosses the west corridor during transit; predictions at 10 Hz
     assert not log.contacts and log.status[-1] == Status.ARRIVED
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_control_predictions.py -v` — Expected: FAIL.
-- [ ] **Step 3: Implement** per the Interfaces block (step_times = k·0.05, k = 0..N). Also pass each
-  NPC's current footprint (`mode_boxes(pred, best_mode, t_now, [0.0], cfg, 0.0)[0]`) into
-  `ClutterMap.update(..., known=...)` so lidar hits on people/forklifts never become clutter.
+- [ ] **Step 3: Implement** per the Interfaces block; the controller's scene sums costmap and prediction costs and ORs their rejections.
 - [ ] **Step 4: Run** `uv run pytest tests/ -v` — Expected: all PASS.
-- [ ] **Step 5: Commit** `git commit -m "control: NPC prediction modes as hard/soft keep-outs"`.
+- [ ] **Step 5: Commit** `git commit -m "control: NN prediction layer with worst-case zones and hard/soft modes"`.
 
 ---
 
-### Task 11: Escape when cornered + NPC-aware planning
+### Task 11: Safety brake (last line, 500 Hz)
 
 **Files:**
-- Modify: `control/controller.py`, `scripts/fly_to_aisle.py` (`--npc head-on|crossing`)
-- Test: `tests/test_control_escape.py`
+- Create: `control/safety.py`
+- Modify: `control/config.py` (`a_brake=2.5, brake_cone_deg=30.0, brake_margin=0.15, costmap_enabled=True` — the last one test-only), `control/controller.py` (filter `a_des` every step)
+- Test: `tests/test_control_safety.py`
 
 **Interfaces:**
-- Consumes: `select_modes`, `mode_boxes`, `AislePlanner.plan(..., aisle_cost)`, `AislePlanner.aisle_of`.
-- Produces behaviour (spec "Cornered by a moving obstacle"):
-  - ESCAPING when (a) a hard mode box intersects the drone's current aisle region within the horizon and
-    the NPC–drone distance along x decreases over the horizon, or (b) the MPC is not ok and any NPC plane
-    is active. Escape reference: the entrance node of the current aisle on the side away from the NPC,
-    then the first of {node ± 1.0 m along the corridor, node + 1.0 m outward} not inside any hard mode box
-    over the horizon; `v_max_xy = 1.5`. Wait there until no hard mode box is in the aisle over the
-    horizon, then re-issue the previous goal.
-  - BRAKING only when the MPC is not ok and no NPC plane is active.
-  - Planning passes `aisle_cost = {a: 10.0}` for aisles containing any hard mode box over the horizon.
+- Produces: `SafetyBrake(cfg)` with `filter(a_des: (3,), v: (3,), quat: (4,), scan: LidarScan | None) -> tuple[np.ndarray, bool]`
+  — keeps the latest non-None scan; hit directions rotated to world by quat; if any hit within `brake_cone_deg` of v is closer
+  than `‖v‖²/(2·a_brake) + brake_margin`, returns full braking `−a_brake·v/‖v‖` (z within a_z_range) and True; else `a_des`, False.
+  Controller: status BRAKING while the brake is active; with `costmap_enabled=False` the scene function returns zeros (tests only).
 
 - [ ] **Step 1: Write the failing tests**
 
 ```python
-def test_criterion_4b_head_on_npc():          # drone flies down aisle 1 (go_to_aisle far); human enters at the far end walking −x at 1.4 m/s
+def test_brake_triggers_only_inside_cone_and_distance():   # hit 0.3 m ahead at v = 1 m/s -> brake; hit 0.3 m to the side -> no
+def test_no_scan_no_brake():                                # never saw a scan -> a_des unchanged
+def test_criterion_8_brake_without_costmap():               # wall 2 m ahead, costmap disabled, set_target behind the wall at 1 m/s
+    assert not log.contacts and Status.BRAKING in log.status
+def test_criterion_4c_head_on_npc_without_predictions():    # NPC walks toward the drone in aisle 1, update_predictions never called
+    assert not log.contacts
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_control_safety.py -v` — Expected: FAIL.
+- [ ] **Step 3: Implement** per the Interfaces block.
+- [ ] **Step 4: Run** `uv run pytest tests/ -v` — Expected: all PASS.
+- [ ] **Step 5: Commit** `git commit -m "control: 500 Hz lidar safety brake"`.
+
+---
+
+### Task 12: Escape when cornered + NPC-aware planning
+
+**Files:**
+- Modify: `control/controller.py`, `scripts/fly_to_aisle.py` (`--npc head-on|crossing|head-on-blind`), `SETUP.md` (step 4 pytest expectation → "all passed, 1 skipped")
+- Test: `tests/test_control_escape.py`
+
+**Interfaces:**
+- Consumes: `PredictionLayer.hard_boxes`, `AislePlanner.plan(..., aisle_cost)`, `AislePlanner.aisle_of`.
+- Produces behaviour (spec "Cornered by a moving obstacle"):
+  - ESCAPING when (a) a hard-mode or worst-case box intersects the drone's current aisle region within the horizon and the
+    NPC–drone distance along x shrinks over it, or (b) MPPI is not ok and prediction rejections caused it. Escape reference:
+    the entrance node of the current aisle away from the NPC, then the first of {node ± 1.0 m along the corridor, node + 1.0 m
+    outward} free of hard boxes over the horizon; `v_max_xy = v_xy_escape`. Wait until no hard box is in the aisle over the
+    horizon, then re-issue the previous goal.
+  - BRAKING when MPPI is not ok because of the costmap alone (or the safety brake is active).
+  - Planning passes `aisle_cost = {a: 10.0}` for aisles containing any hard box over the horizon.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+def test_criterion_4b_head_on_npc():          # drone in aisle 1 (go_to_aisle far); human enters at the far end walking −x at 1.4 m/s
     assert Status.ESCAPING in log.status and not log.contacts and log.status[-1] == Status.ARRIVED
-def test_static_infeasibility_brakes_not_escapes():   # target boxed in by clutter only -> BRAKING
-def test_planner_avoids_occupied_aisle():     # NPC predicted standing in aisle 0 -> path to aisle 1 far end avoids aisle 0
+def test_static_blockage_brakes_not_escapes(): # aisle fully blocked by fixture boxes only -> BRAKING, never ESCAPING
+def test_planner_avoids_occupied_aisle():     # NPC predicted standing in aisle 0 -> path to the far end of aisle 1 avoids aisle 0
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_control_escape.py -v` — Expected: FAIL.
 - [ ] **Step 3: Implement** per the Interfaces block.
-- [ ] **Step 4: Run** `uv run pytest -v` — Expected: all PASS (the opt-in viewer test stays skipped). Run `uv run python scripts/fly_to_aisle.py --seed 0 --aisle 1 --end far --npc head-on --headless` and confirm it exits 0 and prints solve-time p95 < 10 ms (criterion 5).
-- [ ] **Step 5: Update** `SETUP.md` step 4's pytest expectation to "all passed, 1 skipped" (the count grew), then commit `git commit -m "control: escape when cornered, NPC-aware aisle planning"`.
+- [ ] **Step 4: Run** `uv run pytest -v` — Expected: all PASS (the opt-in viewer test stays skipped). Run `uv run python scripts/fly_to_aisle.py --seed 0 --aisle 1 --end far --npc head-on --headless` and confirm exit 0 and MPPI p95 < 10 ms (criterion 5).
+- [ ] **Step 5: Commit** `git commit -m "control: escape when cornered, NPC-aware aisle planning"` (with the SETUP.md update).
